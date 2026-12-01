@@ -9,6 +9,19 @@ return {
     local install_dir = vim.fn.stdpath 'data' .. '/site'
     vim.opt.rtp:prepend(install_dir)
 
+    vim.api.nvim_create_autocmd('User', {
+      group = vim.api.nvim_create_augroup('TreesitterCustomParsers', { clear = true }),
+      pattern = 'TSUpdate',
+      callback = function()
+        require('nvim-treesitter.parsers').bend2 = {
+          install_info = {
+            url = 'https://github.com/fibonatto/tree-sitter-bend2',
+            queries = 'queries',
+          },
+        }
+      end,
+    })
+
     -- Setup nvim-treesitter
     local ts = require 'nvim-treesitter'
     ts.setup {

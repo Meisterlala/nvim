@@ -156,6 +156,9 @@ vim.keymap.set('i', '<M-7>', '|')
 local nimv_sync = require 'sync'
 vim.keymap.set('n', '<leader>u', nimv_sync.commit_and_push_config_changes, { desc = '[U]pload the nvim config to GitHub' })
 
+-- Bend 2 sources use the .bend extension.
+vim.filetype.add { extension = { bend = 'bend2' } }
+
 -- Use my own powershell stuff
 require 'pwsh_lsp'
 

@@ -186,6 +186,8 @@ return {
       },
     }
 
+    vim.lsp.enable 'bend2'
+
     require('mason-lspconfig').setup {
       automatic_enable = {
         exclude = { 'powershell_es', 'ruff', 'omnisharp' },
