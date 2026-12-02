@@ -57,14 +57,7 @@ return { -- Autoformat
     end,
     --- @type table<string, conform.FormatterConfig>
     formatters = {
-      ['lean-fmt'] = {
-        command = 'lean-fmt',
-        args = { 'format', '-', '--stdin-filename', '$FILENAME' },
-        cwd = function(_, ctx)
-          return vim.fs.root(ctx.dirname, 'lean-toolchain')
-        end,
-        require_cwd = true,
-      },
+      ['lean-fmt'] = require('lean_fmt').formatter(),
       powershell = {
         command = 'pwsh',
         args = {

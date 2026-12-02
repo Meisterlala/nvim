@@ -82,12 +82,17 @@ return {
   'Julian/lean.nvim',
   event = { 'BufReadPre *.lean', 'BufNewFile *.lean' },
   init = function()
+    local lean_fmt = require 'lean_fmt'
+    lean_fmt.setup_commands()
     local group = vim.api.nvim_create_augroup('LeanBuffers', { clear = true })
     vim.api.nvim_create_autocmd('FileType', {
       group = group,
       desc = 'Configure Lean and Infoview buffers',
       callback = function(event)
         configure_buffer(event.buf)
+        if vim.bo[event.buf].filetype == 'lean' then
+          lean_fmt.prepare(event.buf)
+        end
       end,
     })
     vim.api.nvim_create_autocmd('BufWinEnter', {
