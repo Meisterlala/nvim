@@ -98,13 +98,13 @@ return {
       end
 
       local original_set = vim.api.nvim_set_option_value
-      vim.api.nvim_set_option_value = function(name, val, opts)
-        if opts and opts.win == winid then
-          if not vim.api.nvim_win_is_valid(winid) then
-            return
-          end
+      vim.api.nvim_set_option_value = function(...)
+        local opts = select(3, ...)
+        if type(opts) == 'table' and opts.win == winid and not vim.api.nvim_win_is_valid(winid) then
+          return
         end
-        return original_set(name, val, opts)
+        -- Preserve omitted options: Neovim accepts two arguments, but rejects an explicit nil.
+        return original_set(...)
       end
 
       return winid
