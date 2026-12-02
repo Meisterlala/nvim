@@ -57,6 +57,14 @@ return { -- Autoformat
     end,
     --- @type table<string, conform.FormatterConfig>
     formatters = {
+      ['lean-fmt'] = {
+        command = 'lean-fmt',
+        args = { 'format', '-', '--stdin-filename', '$FILENAME' },
+        cwd = function(_, ctx)
+          return vim.fs.root(ctx.dirname, 'lean-toolchain')
+        end,
+        require_cwd = true,
+      },
       powershell = {
         command = 'pwsh',
         args = {
@@ -69,6 +77,7 @@ return { -- Autoformat
     },
 
     formatters_by_ft = {
+      lean = { 'lean-fmt' },
       lua = { 'stylua' },
       -- Conform can also run multiple formatters sequentially
       python = { 'ruff_fix', 'ruff_format', 'ruff_organize_imports' },

@@ -19,6 +19,12 @@ return {
             queries = 'queries',
           },
         }
+        require('nvim-treesitter.parsers').lean = {
+          install_info = {
+            url = 'https://github.com/Julian/tree-sitter-lean',
+            queries = 'queries',
+          },
+        }
       end,
     })
 
@@ -40,6 +46,14 @@ return {
     vim.opt.foldexpr = 'v:lua.vim.treesitter.foldexpr()'
     vim.opt.foldmethod = 'expr'
     vim.opt.foldlevelstart = 99
+
+    local function attach_treesitter(buf)
+      -- Keep lean.nvim's indentation for Lean's significant whitespace.
+      if vim.bo[buf].filetype ~= 'lean' then
+        vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+      end
+      pcall(vim.treesitter.start, buf)
+    end
 
     -- Auto-attach treesitter to all buffers for highlighting
     local installing = {}
@@ -94,8 +108,7 @@ return {
               else
                 for waiting_buf in pairs(waiting) do
                   if vim.api.nvim_buf_is_valid(waiting_buf) then
-                    vim.bo[waiting_buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
-                    pcall(vim.treesitter.start, waiting_buf)
+                    attach_treesitter(waiting_buf)
                   end
                 end
               end
@@ -104,8 +117,7 @@ return {
           return
         end
 
-        vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
-        pcall(vim.treesitter.start, buf)
+        attach_treesitter(buf)
       end,
     })
   end,
