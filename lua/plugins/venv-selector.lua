@@ -2,6 +2,7 @@
 return {
   {
     'linux-cultist/venv-selector.nvim',
+    branch = 'main',
     dependencies = {
       'neovim/nvim-lspconfig',
       'mfussenegger/nvim-dap',
