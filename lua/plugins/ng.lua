@@ -5,15 +5,36 @@
 return {
   {
     'joeveiga/ng.nvim',
-    config = function()
-      local ng = require 'ng'
-
-      -- Should not be needed, but it doenst work without it
+    lazy = true,
+    init = function()
+      -- Detect the first template even before ng.nvim is loaded.
       vim.filetype.add {
         pattern = {
-          ['.*%.component%.html'] = 'htmlangular', -- Sets the filetype to `htmlangular` if it matches the pattern
+          ['.*%.component%.html'] = 'htmlangular',
         },
       }
+
+      vim.api.nvim_create_autocmd('FileType', {
+        pattern = { 'typescript', 'html', 'htmlangular' },
+        callback = function(event)
+          local angular = event.match == 'htmlangular' or vim.fs.root(event.buf, 'angular.json')
+          if not angular and event.match == 'typescript' then
+            for _, line in ipairs(vim.api.nvim_buf_get_lines(event.buf, 0, 100, false)) do
+              if line:find '["\']@angular/' then
+                angular = true
+                break
+              end
+            end
+          end
+          if angular then
+            vim.api.nvim_del_autocmd(event.id)
+            require('lazy').load { plugins = { 'ng.nvim' } }
+          end
+        end,
+      })
+    end,
+    config = function()
+      local ng = require 'ng'
 
       -- Ensure the Angular parser is installed
       local ok, ts = pcall(require, 'nvim-treesitter')
@@ -42,11 +63,5 @@ return {
         desc = 'Get template TCB',
       })
     end,
-    keys = {
-      { '<leader>dc', desc = 'Angular [C]omponent' },
-      { '<leader>dt', desc = 'Angular [T]emplate' },
-      { '<leader>dT', desc = 'Angular [T]ype Check Block' },
-    },
-    ft = { 'typescript', 'html', 'htmlangular' },
   },
 }
