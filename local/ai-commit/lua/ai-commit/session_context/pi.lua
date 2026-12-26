@@ -91,6 +91,14 @@ local function load_candidate(candidate, cwd, opts, cutoff_ms)
     return nil
   end
 
+  local readable, first = pcall(vim.fn.readfile, candidate.path, '', 1)
+  if not readable then
+    return
+  end
+  local valid, header = pcall(vim.json.decode, first[1] or '')
+  if not valid or type(header) ~= 'table' or type(header.cwd) ~= 'string' or normalize_path(header.cwd) ~= cwd then
+    return
+  end
   local ok, lines = pcall(vim.fn.readfile, candidate.path)
   if not ok or type(lines) ~= 'table' then
     return nil
@@ -107,6 +115,7 @@ local function load_candidate(candidate, cwd, opts, cutoff_ms)
     title = parsed.title or parsed.id or candidate.path,
     directory = parsed.cwd,
     transcript = parsed.transcript,
+    edited = parsed.edited,
     updated_at = candidate.updated_at,
     session_file = candidate.path,
   }
@@ -126,7 +135,7 @@ function M.get_recent(callback, status_callback)
   local cwd = normalize_path(vim.fn.getcwd())
   local recent_ms = opts.recent_ms or 60 * 60 * 1000
   local cutoff_ms = math.floor(os.time() * 1000) - recent_ms
-  local seen = {}
+  local seen, matches = {}, {}
 
   if status_callback then
     status_callback 'Pi: Loading session context'
@@ -140,8 +149,7 @@ function M.get_recent(callback, status_callback)
       local session = load_candidate(candidates[1], cwd, opts, cutoff_ms)
       if session then
         logger.debug(string.format('Pi session context ready from environment (file=%s transcript_chars=%d)', session.session_file, #session.transcript))
-        callback(session)
-        return
+        matches[#matches + 1] = session
       end
     end
   end
@@ -161,13 +169,15 @@ function M.get_recent(callback, status_callback)
     local session = load_candidate(candidate, cwd, opts, cutoff_ms)
     if session then
       logger.debug(string.format('Pi session context ready (file=%s transcript_chars=%d)', session.session_file, #session.transcript))
-      callback(session)
-      return
+      matches[#matches + 1] = session
+      if #matches >= 3 then
+        break
+      end
     end
   end
 
-  logger.debug('No recent Pi session found for cwd=' .. cwd)
-  callback(nil)
+  logger.debug(('Pi session candidates in project: %d'):format(#matches))
+  callback(matches)
 end
 
 return M

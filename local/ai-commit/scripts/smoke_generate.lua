@@ -75,8 +75,7 @@ if not real_provider then
     end,
     chat = function(_, opts)
       vim.schedule(function()
-        local prompt = opts.prompt or ''
-        if prompt:match '^Summarize the following' then
+        if opts.source_id == 'ai-commit-summarize' then
           opts.callback('Smoke summary: recent assistant context was loaded and summarized for commit generation.', { used_model = 'fake-model' })
         else
           opts.callback('test: generate smoke commit', { used_model = 'fake-model' })

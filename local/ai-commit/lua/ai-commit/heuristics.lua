@@ -60,12 +60,12 @@ local function parse_first_line(first_line)
     return nil
   end
 
-  local type_name, scope = prefix:match '^([a-z][a-z0-9-]*)%(([a-zA-Z0-9_.-]+)%)!?$'
+  local type_name, scope = prefix:match '^([%a][%w-]*)%(([^()]+)%)!?$'
   if type_name and scope then
     return { prefix = prefix, description = description }
   end
 
-  type_name = prefix:match '^([a-z][a-z0-9-]*)!?$'
+  type_name = prefix:match '^([%a][%w-]*)!?$'
   if type_name then
     return { prefix = prefix, description = description }
   end
@@ -81,8 +81,6 @@ local function check_lines(failures, warnings, message, max_body)
   local lines = vim.split(message or '', '\n', { plain = true })
   local first_line = lines[1] or ''
   local parsed_first_line = parse_first_line(first_line)
-  local first_line_has_breaking_marker = first_line:match '^[^:]+!:' ~= nil
-  local has_breaking_footer = false
 
   if first_line == '' then
     table.insert(failures, 'missing first line with <type>[optional scope]: <description>')
@@ -92,6 +90,12 @@ local function check_lines(failures, warnings, message, max_body)
 
   if parsed_first_line then
     local description = parsed_first_line.description
+    if
+      not description:find '%S'
+      or vim.tbl_contains({ 'update files', 'update code', 'make changes', 'update stuff', 'fix bug', 'misc changes', 'various changes' }, description:lower())
+    then
+      table.insert(failures, 'describe the specific effect of the change')
+    end
     local description_length_message = string.format('description is %d chars; max is %d', #description, DESCRIPTION_TARGET_MAX)
     if #description > DESCRIPTION_HARD_MAX then
       table.insert(failures, description_length_message)
@@ -142,11 +146,11 @@ local function check_lines(failures, warnings, message, max_body)
       possible_footer_block = true
     else
       blank_run = 0
+      if line:lower():match '^breaking[ %-]change:' and not line:match '^BREAKING[ %-]CHANGE: .+' then
+        table.insert(failures, 'use uppercase BREAKING CHANGE: or BREAKING-CHANGE: followed by a description')
+      end
       if possible_footer_block and valid_footer(line) then
         in_footer = true
-        if line:match '^BREAKING CHANGE: ' then
-          has_breaking_footer = true
-        end
         possible_footer_block = true
       elseif possible_footer_block and looks_like_footer(line) then
         table.insert(failures, string.format('line %d looks like an invalid footer', idx))
@@ -169,14 +173,11 @@ local function check_lines(failures, warnings, message, max_body)
   if body_lines > BODY_LINE_HARD_MAX then
     table.insert(failures, string.format('body is %d lines; max is %d', body_lines, BODY_LINE_HARD_MAX))
   end
-  if first_line_has_breaking_marker and not has_breaking_footer and #lines == 1 then
-    table.insert(warnings, 'breaking-change marker used without body or BREAKING CHANGE footer')
-  end
 end
 
 ---@param message string|nil
 ---@return table
-function M.validate(message)
+function M.validate(message, ctx)
   local failures = {}
   local warnings = {}
   if type(message) ~= 'string' or message:match '^%s*$' then
@@ -191,6 +192,42 @@ function M.validate(message)
   end
 
   check_lines(failures, warnings, message, BODY_MAX)
+  if ctx then
+    local subject = message:match '^[^\n]+'
+    if ctx.history and ctx.history[subject:lower()] then
+      table.insert(failures, 'do not repeat an earlier commit; describe this staged change')
+    end
+    for ref in message:gmatch '#%d+' do
+      if not (ctx.branch or ''):find(ref, 1, true) and not (ctx.intent or ''):find(ref, 1, true) then
+        local found = false
+        for _, file in ipairs(ctx.files) do
+          for _, hunk in ipairs(file.hunks) do
+            if hunk.compact:find(ref, 1, true) then
+              found = true
+              break
+            end
+          end
+          if found then
+            break
+          end
+        end
+        if not found then
+          table.insert(failures, 'omit issue references not supported by the staged evidence')
+          break
+        end
+      end
+    end
+    local changed = false
+    for _, file in ipairs(ctx.files) do
+      if file.status ~= 'A' then
+        changed = true
+      end
+    end
+    local breaking = message:match '^[^\n:]+!:' or message:find '\nBREAKING[ %-]CHANGE: '
+    if breaking and not changed then
+      table.insert(failures, 'no evidence for an incompatible public change; omit breaking markers')
+    end
+  end
   return { valid = #failures == 0, failures = failures, warnings = warnings }
 end
 
@@ -201,29 +238,29 @@ function M.normalize(message)
     return nil
   end
 
-  local trimmed = vim.trim(message)
+  local trimmed = vim.trim(message:gsub('\r\n', '\n'))
   if not trimmed:find('\n', 1, true) then
     trimmed = split_one_line_message(trimmed)
   end
 
   local lines = vim.split(trimmed, '\n', { plain = true })
-  lines[1] = (lines[1] or ''):gsub('%.%s*$', '')
-  if #lines <= 2 then
-    return table.concat(lines, '\n')
-  end
-
-  local normalized = { lines[1], lines[2] }
-  if #lines == 3 then
-    local line = lines[3]:gsub('^%s*[-*+]%s+', '')
-    for _, wrapped in ipairs(wrap_line(line, BODY_MAX)) do
-      table.insert(normalized, wrapped)
+  local subject = vim.trim(lines[1]):gsub('%.+$', ''):gsub('%s+', ' ')
+  subject = subject:gsub('^(%a+)', string.lower):gsub('^([^:]+: )(%u)', function(prefix, initial)
+    return prefix .. initial:lower()
+  end)
+  local normalized = { subject }
+  local blank = true
+  for idx = 2, #lines do
+    local line = vim.trim(lines[idx]):gsub('^[-*+]%s+', '')
+    if line == '' then
+      blank = true
+    else
+      if blank then
+        table.insert(normalized, '')
+      end
+      blank = false
+      vim.list_extend(normalized, wrap_line(line, BODY_MAX))
     end
-    return table.concat(normalized, '\n')
-  end
-
-  for idx = 3, #lines do
-    local line = lines[idx]:gsub('^%s*[-*+]%s+', '')
-    table.insert(normalized, line)
   end
 
   return table.concat(normalized, '\n')

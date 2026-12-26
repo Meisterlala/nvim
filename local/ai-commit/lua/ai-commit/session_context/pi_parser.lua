@@ -255,7 +255,24 @@ function M.parse(lines, opts)
 
   local path = active_path(by_id, leaf_id)
   local title = nil
+  -- Keep only paths from successful edit calls on the active branch. Neither
+  -- their arguments nor their tool output belongs in the conversation prompt.
+  local pending, edited = {}, {}
   for _, entry in ipairs(path) do
+    local msg = entry.type == 'message' and entry.message
+    if msg and msg.role == 'assistant' and type(msg.content) == 'table' then
+      for _, part in ipairs(msg.content) do
+        if part.type == 'toolCall' and (part.name == 'write' or part.name == 'edit') and part.id and type(part.arguments) == 'table' then
+          pending[part.id] = part.arguments.path
+        end
+      end
+    elseif msg and msg.role == 'toolResult' and not msg.isError then
+      local name = pending[msg.toolCallId]
+      if type(name) == 'string' then
+        local absolute = name:sub(1, 1) == '/' and name or vim.fs.joinpath(header.cwd, name)
+        edited[vim.fs.normalize(absolute)] = true
+      end
+    end
     if entry.type == 'session_info' and type(entry.name) == 'string' and entry.name ~= '' then
       title = entry.name
     end
@@ -271,6 +288,7 @@ function M.parse(lines, opts)
     cwd = header.cwd,
     title = title or header.id,
     transcript = transcript,
+    edited = edited,
   }
 end
 

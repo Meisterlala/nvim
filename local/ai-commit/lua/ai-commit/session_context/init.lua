@@ -1,267 +1,126 @@
 local config = require 'ai-commit.config'
-local git = require 'ai-commit.session_context.git'
 local log = require('ai-commit.log').get
-
-local providers = {
-  require('ai-commit.session_context.opencode').get_recent,
-  require('ai-commit.session_context.claude').get_recent,
-  require('ai-commit.session_context.pi').get_recent,
-}
-
+local filter = require 'ai-commit.context.filter'
 local M = {}
 
-M.comment_char = git.comment_char
-
----@param callback function(table|nil)
----@param status_callback function(string)|nil
-function M.get_recent(callback, status_callback)
-  local logger = log()
-  local pending = #providers
-  local sessions = {}
-
-  local function provider_done(index, session)
-    if session then
-      session.provider_priority = index
-      table.insert(sessions, session)
-    end
-    pending = pending - 1
-    if pending > 0 then
-      return
-    end
-
-    table.sort(sessions, function(left, right)
-      local left_updated = tonumber(left.updated_at) or 0
-      local right_updated = tonumber(right.updated_at) or 0
-      if left_updated == right_updated then
-        return left.provider_priority < right.provider_priority
+local ignored = {
+  ['local'] = true,
+  ['function'] = true,
+  ['return'] = true,
+  ['init'] = true,
+  ['config'] = true,
+  ['index'] = true,
+  ['test'] = true,
+  ['main'] = true,
+  ['true'] = true,
+  ['false'] = true,
+  ['string'] = true,
+  ['context'] = true,
+  ['json'] = true,
+  ['yaml'] = true,
+  ['plugins'] = true,
+  ['scripts'] = true,
+  ['tests'] = true,
+  ['this'] = true,
+  ['self'] = true,
+}
+local function terms(ctx)
+  local weights = {}
+  local function add(text, weight)
+    for term in text:lower():gmatch '[%w_]+' do
+      if #term >= 4 and not ignored[term] then
+        weights[term] = math.max(weights[term] or 0, weight)
       end
-      return left_updated > right_updated
-    end)
-
-    local selected = sessions[1]
-    if not selected then
-      logger.debug 'No assistant session context provider returned context'
-      callback(nil)
-      return
-    end
-
-    logger.debug(
-      string.format(
-        'Selected newest assistant session context (provider=%s updated_at=%s)',
-        tostring(selected.label or selected.provider or 'unknown'),
-        tostring(selected.updated_at)
-      )
-    )
-    callback(selected)
-  end
-
-  for index, provider in ipairs(providers) do
-    logger.debug('Loading assistant session context provider #' .. tostring(index))
-    local called = false
-    provider(function(session)
-      if called then
-        return
-      end
-      called = true
-      provider_done(index, session)
-    end, status_callback)
-  end
-end
-
----@param opts table|nil
----@return table
-local function collection_plan(opts)
-  local context_opts = config.values.context or {}
-  local refinement_opts = config.values.refinement or {}
-  local refinement_context_opts = refinement_opts.include_context or {}
-  local plan = {
-    recent_commits = context_opts.recent_commits ~= false,
-    opencode = context_opts.opencode ~= false,
-    claude = context_opts.claude ~= false,
-    pi = context_opts.pi ~= false,
-    staged_changes = context_opts.staged_changes ~= false,
-    refinement_recent_commits = refinement_opts.enabled ~= false
-      and refinement_opts.recent_commits_with_body ~= false
-      and refinement_context_opts.recent_commits ~= false,
-  }
-
-  if opts and type(opts.include) == 'table' then
-    plan = vim.tbl_extend('force', plan, opts.include)
-  end
-
-  plan.session_context = plan.opencode or plan.claude or plan.pi
-
-  return plan
-end
-
----@param callback function(table|nil)
----@param opts table|nil
-function M.collect(callback, opts)
-  opts = opts or {}
-  local logger = log()
-  local plan = collection_plan(opts)
-  local context = {}
-  local pending = 2
-  local failed = false
-  local finished = false
-
-  if plan.recent_commits then
-    pending = pending + 1
-  end
-  if plan.session_context then
-    pending = pending + 1
-  end
-  if plan.staged_changes then
-    pending = pending + 1
-  end
-  if plan.refinement_recent_commits then
-    pending = pending + 1
-  end
-
-  local function is_cancelled()
-    return opts.is_cancelled and opts.is_cancelled()
-  end
-
-  local function notify_update()
-    if opts.on_update then
-      opts.on_update(context)
     end
   end
-
-  local function status(text)
-    if opts.status_callback then
-      opts.status_callback(text)
-    end
-  end
-
-  local function finish(result)
-    if finished then
-      return
-    end
-    finished = true
-    callback(result)
-  end
-
-  local function mark_done()
-    if is_cancelled() or finished then
-      return
-    end
-    pending = pending - 1
-    notify_update()
-    if pending == 0 and not failed then
-      finish(context)
-    elseif failed then
-      finish(nil)
-    end
-  end
-
-  local function mark_failed()
-    failed = true
-    finish(nil)
-  end
-
-  notify_update()
-
-  git.current_branch(function(branch)
-    if is_cancelled() or finished then
-      return
-    end
-    context.branch = branch
-    logger.debug('Git branch context ready: ' .. tostring(branch))
-    mark_done()
-  end)
-
-  git.staged_diff_stat(function(diff_stat)
-    if is_cancelled() or finished then
-      return
-    end
-    if not diff_stat then
-      mark_failed()
-      return
-    end
-    context.diff_stat = diff_stat
-    logger.debug('Staged diff stat context ready (chars=' .. tostring(#diff_stat) .. ')')
-    mark_done()
-  end)
-
-  if plan.recent_commits then
-    git.recent_commits(5, function(commits)
-      if is_cancelled() or finished then
-        return
-      end
-      context.recent_commits = commits
-      logger.debug('Recent commit context ready (chars=' .. tostring(#commits) .. ')')
-      mark_done()
-    end)
-  end
-
-  if plan.refinement_recent_commits then
-    git.recent_commits(5, function(commits)
-      if is_cancelled() or finished then
-        return
-      end
-      context.refinement_recent_commits = commits
-      logger.debug('Refinement recent commit context ready (chars=' .. tostring(#commits) .. ')')
-      mark_done()
-    end, true)
-  end
-
-  if plan.session_context then
-    M.get_recent(function(session)
-      if is_cancelled() or finished then
-        return
-      end
-      if not session then
-        logger.debug 'No assistant session context available'
-        mark_done()
-        return
-      end
-      logger.debug(
-        'Assistant session context loaded (provider='
-          .. tostring(session.label or session.provider)
-          .. ' transcript_chars='
-          .. tostring(#(session.transcript or ''))
-          .. ')'
-      )
-      if not opts.summarize_session then
-        mark_done()
-        return
-      end
-      opts.summarize_session(session, function(summary)
-        if is_cancelled() or finished then
-          return
+  add(ctx.branch or '', 1)
+  for _, file in ipairs(ctx.files) do
+    if not file.omit then
+      add(file.path:gsub('%.[^.]+$', ''), 2)
+      for _, hunk in ipairs(file.hunks) do
+        for _, name in ipairs(hunk.symbols) do
+          add(name, 3)
         end
-        context.session_summary = summary
-        logger.debug('Assistant session summary ready (chars=' .. tostring(summary and #summary or 0) .. ')')
-        mark_done()
-      end)
-    end, status)
+      end
+    end
   end
+  return weights
+end
 
-  if plan.staged_changes then
-    git.staged_diff(function(diff, diff_meta)
-      if is_cancelled() or finished then
-        return
+-- Session readers already constrain candidates to this project and time window.
+-- Keep matching turns, not tool logs, compaction summaries or unrelated requests.
+function M.rank(ctx, candidates)
+  local weights = terms(ctx)
+  local best
+  for _, session in ipairs(candidates) do
+    local turns, seen, score = {}, {}, 0
+    for label, body in ('\n' .. session.transcript):gmatch '\n([^\n:]+):\n```\n(.-)\n```' do
+      local user = label:find('user message', 1, true)
+      if user or label:find('assistant response', 1, true) then
+        local hits, points = {}, 0
+        for term in body:lower():gmatch '[%w_]+' do
+          if weights[term] and not hits[term] then
+            points, hits[term] = points + weights[term], true
+          end
+        end
+        if points >= 2 and not seen[body] then
+          seen[body] = true
+          turns[#turns + 1] = { score = points + (user and 3 or 0), text = (user and 'User: ' or 'Assistant: ') .. body, index = #turns + 1 }
+          score = score + turns[#turns].score
+        end
       end
-      if not diff then
-        mark_failed()
-        return
+    end
+    local overlap = 0
+    if session.edited and ctx.root then
+      for _, file in ipairs(ctx.files) do
+        if not file.omit and session.edited[vim.fs.joinpath(ctx.root, file.path)] then
+          overlap = overlap + 1
+        end
       end
-      context.diff = diff
-      context.diff_meta = diff_meta
-      logger.debug(
-        string.format(
-          'Staged diff context ready (chars=%d changed_lines=%s context_lines=%s truncated=%s original_chars=%s)',
-          #diff,
-          tostring(diff_meta and diff_meta.changed_lines),
-          tostring(diff_meta and diff_meta.context_lines),
-          tostring(diff_meta and diff_meta.truncated),
-          tostring(diff_meta and diff_meta.original_chars)
-        )
-      )
-      mark_done()
-    end)
+    end
+    if score > 0 then
+      score = score + 10 * math.min(5, overlap)
+    end
+    log().debug(('Session relevance: provider=%s score=%d matching_turns=%d edited_files=%d'):format(session.provider, score, #turns, overlap))
+    if score > 0 and (not best or score > best.score or (score == best.score and session.updated_at > best.updated_at)) then
+      table.sort(turns, function(a, b)
+        if a.score == b.score then
+          return a.index > b.index
+        end
+        return a.score > b.score
+      end)
+      local selected, size = {}, 0
+      for _, turn in ipairs(turns) do
+        if size + #turn.text <= 8000 then
+          size = size + #turn.text
+          selected[#selected + 1] = turn
+        end
+      end
+      table.sort(selected, function(a, b)
+        return a.index < b.index
+      end)
+      local transcript = vim.tbl_map(function(turn)
+        return filter.clean(turn.text)
+      end, selected)
+      best = { score = score, updated_at = session.updated_at, transcript = table.concat(transcript, '\n'), label = session.label }
+    end
   end
+  return best
+end
+
+function M.collect(ctx, await)
+  local candidates = {}
+  for _, name in ipairs { 'pi', 'claude', 'opencode' } do
+    if config.values.context[name] and ctx.cwd == vim.fn.getcwd() then
+      local session = await(name, 1800, function(done)
+        require('ai-commit.session_context.' .. name).get_recent(done)
+      end)
+      if session then
+        vim.list_extend(candidates, name == 'pi' and session or { session })
+      end
+    end
+  end
+  return M.rank(ctx, candidates)
 end
 
 return M

@@ -9,8 +9,7 @@ return {
     default_provider = 'ollama',
     providers = {
       copilot = {
-        default_model = 'auto',
-        context_size = 12288,
+        default_model = 'copilot-utility-small',
       },
       ollama = {
         default_model = 'gemma4:e2b',

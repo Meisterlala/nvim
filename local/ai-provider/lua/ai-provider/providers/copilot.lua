@@ -4,7 +4,7 @@ local log = require 'ai-provider.log'
 
 local AUTH_URL = 'https://api.github.com/copilot_internal/v2/token'
 local API_ENDPOINT = 'https://api.githubcopilot.com'
-local AUTO_MODEL = 'auto'
+local auto_tiers = { ['auto-efficiency'] = 'efficiency', ['auto-balance'] = 'balance', ['auto-intelligence'] = 'intelligence' }
 
 local state = {
   api_token = nil,
@@ -156,38 +156,130 @@ function M.auth(callback, opts)
   end)
 end
 
-function M.list_models(callback, _opts)
-  local models = { AUTO_MODEL }
-  local seen = { [AUTO_MODEL] = true }
+local routes = {}
+local SMALL = 'copilot-utility-small'
+-- Successful streaming commit probes, one ID per distinct returned model.
+-- Intersect with the live catalog; don't send billable probes when opening the picker.
+local verified = {
+  ['gpt-4o-mini-2024-07-18'] = SMALL,
+  ['gpt-4o-2024-08-06'] = 'gpt-4o-2024-08-06',
+  ['gpt-4o-2024-11-20'] = 'gpt-4o-2024-11-20',
+  ['gpt-4.1-2025-04-14'] = 'gpt-4.1-2025-04-14',
+  ['gpt-5.4-nano'] = 'gpt-5.4-nano',
+}
 
-  local ok, avante_copilot = pcall(require, 'avante.providers.copilot')
-  if ok and avante_copilot and avante_copilot.list_models then
-    local success, avante_models = pcall(avante_copilot.list_models, avante_copilot)
-    if success and type(avante_models) == 'table' then
-      for _, model in ipairs(avante_models) do
-        local disabled = false
-        if model.policy and type(model.policy) == 'table' then
-          disabled = model.policy.state == 'disabled' or model.policy.state == 'unconfigured'
-        elseif model.policy == false then
-          disabled = true
+local function price_label(model)
+  local billing = model.billing
+  local prices = type(billing) == 'table' and billing.token_prices
+  local rates = type(prices) == 'table' and prices.default
+  if type(rates) ~= 'table' or type(rates.input_price) ~= 'number' or type(rates.output_price) ~= 'number' then
+    return 'price unknown'
+  end
+  if rates.input_price == 0 and rates.output_price == 0 then
+    return 'free'
+  end
+  return 'metered'
+end
+
+function M.picker_label(id)
+  if auto_tiers[id] then
+    return 'Auto — ' .. auto_tiers[id]:gsub('^%l', string.upper) .. ' [metered]'
+  end
+  local entry = routes[id]
+  if not entry then
+    return id
+  end
+  local name = id == entry.id and id or (id .. ' → ' .. entry.id)
+  return name .. ' [' .. entry.price .. ']'
+end
+
+local function api_url()
+  return (state.api_token.endpoints and state.api_token.endpoints.api) or API_ENDPOINT
+end
+
+local function model_route(model)
+  if not model.capabilities or model.capabilities.type ~= 'chat' or model.capabilities.family == 'search-agent' then
+    return
+  end
+  if model.policy == false or (type(model.policy) == 'table' and model.policy.state ~= 'enabled') then
+    return
+  end
+  local endpoints = model.supported_endpoints
+  if endpoints == nil or endpoints == vim.NIL or vim.tbl_contains(endpoints, '/chat/completions') then
+    return '/chat/completions'
+  elseif vim.tbl_contains(endpoints, '/responses') then
+    return '/responses'
+  end
+end
+
+function M.list_models(callback, opts)
+  get_api_token(opts or {}, function(token)
+    if not token then
+      callback {}
+      return
+    end
+    local headers = get_headers()
+    headers.Authorization = 'Bearer ' .. token
+    headers['OpenAI-Intent'] = 'model-access'
+    headers['X-GitHub-Api-Version'] = '2026-08-01'
+    local job = curl.json {
+      url = api_url() .. '/models',
+      headers = headers,
+      timeout = 5000,
+      callback = function(response)
+        local data = response.status == 200 and response.json and response.json.data
+        if type(data) ~= 'table' then
+          log.warn('Copilot model discovery failed: ' .. tostring(response.status))
+          callback(vim.tbl_keys(auto_tiers))
+          return
         end
+        local available = {}
+        for _, model in ipairs(data) do
+          local key = verified[model.id]
+          local route = key and model_route(model)
+          if route then
+            available[key] = {
+              id = model.id,
+              path = route,
+              limit = (model.capabilities.limits or {}).max_output_tokens,
+              prompt_limit = (model.capabilities.limits or {}).max_prompt_tokens,
+              price = price_label(model),
+            }
+          end
+        end
+        routes = available
+        local models = vim.list_extend(vim.tbl_keys(routes), vim.tbl_keys(auto_tiers))
+        table.sort(models)
+        callback(models)
+      end,
+    }
+    register_job(opts, job)
+  end)
+end
 
-        local id = type(model) == 'table' and model.id or model
-        if not disabled and type(id) == 'string' and id ~= '' and not seen[id] then
-          seen[id] = true
-          table.insert(models, id)
+function M.prompt_limit(model, callback, opts)
+  local function report()
+    callback(routes[model] and routes[model].prompt_limit)
+  end
+  if auto_tiers[model] or routes[model] then
+    report()
+  else
+    M.list_models(report, opts)
+  end
+end
+
+local function response_text(data)
+  local chunks = {}
+  for _, item in ipairs(data.output or {}) do
+    if item.type == 'message' then
+      for _, part in ipairs(item.content or {}) do
+        if part.type == 'output_text' then
+          table.insert(chunks, part.text)
         end
       end
     end
   end
-
-  for _, id in ipairs { 'gpt-4o-2024-11-20', 'gpt-4o-mini', 'gpt-4o' } do
-    if not seen[id] then
-      table.insert(models, id)
-    end
-  end
-
-  callback(models)
+  return table.concat(chunks)
 end
 
 function M.chat(request)
@@ -232,31 +324,51 @@ function M.chat(request)
       return
     end
 
-    local endpoint = (state.api_token.endpoints and state.api_token.endpoints.api) or API_ENDPOINT
+    local endpoint = api_url()
     local headers = get_headers()
     headers['Authorization'] = 'Bearer ' .. token
     headers['Content-Type'] = 'application/json'
+    headers['OpenAI-Intent'] = 'conversation-other'
 
-    local requested_model = request.model or AUTO_MODEL
+    local requested_model = request.model or SMALL
 
-    local function send_chat(model, retried_auto)
+    local function fail(message)
+      if request.callback then
+        request.callback(nil, { requested_model = requested_model, error = message, elapsed_ms = elapsed_ms_since(started_at) })
+      end
+    end
+
+    local function send_chat(entry)
+      if is_cancelled(request) then
+        return
+      end
+      if not entry then
+        return fail('Copilot model unavailable: ' .. requested_model .. '. Check the model picker.')
+      end
+      local model, route = entry.id, entry.path
+      local responses = route == '/responses'
       local chunks = {}
-      local used_model = model or AUTO_MODEL
+      local used_model = model
       local stream_error = nil
       local body = {
         messages = { { role = 'user', content = request.prompt } },
         stream = request.stream ~= false,
         max_tokens = request.max_tokens,
       }
-      if model and model ~= AUTO_MODEL then
-        body.model = model
+      body.model = model
+      if body.max_tokens and type(entry.limit) == 'number' then
+        body.max_tokens = math.min(body.max_tokens, entry.limit)
+      end
+      if responses then
+        body.input, body.messages = body.messages, nil
+        body.max_output_tokens, body.max_tokens = body.max_tokens, nil
       end
 
       emit_status('generating', 'Generating response')
       if body.stream then
         active_job = curl.stream_json_lines {
           method = 'POST',
-          url = endpoint .. '/chat/completions',
+          url = endpoint .. route,
           headers = headers,
           body = body,
           timeout = request.timeout or 30000,
@@ -266,12 +378,17 @@ function M.chat(request)
               return
             end
 
-            used_model = data.model or used_model
-            if data.error then
+            used_model = data.model or (data.response and data.response.model) or used_model
+            if data.type == 'response.failed' or data.type == 'response.incomplete' or data.type == 'error' then
+              stream_error = data.type
+            elseif type(data.error) == 'table' then
               stream_error = data.error
             end
             local choice = data.choices and data.choices[1]
             local delta = choice and choice.delta and choice.delta.content
+            if responses and data.type == 'response.output_text.delta' then
+              delta = data.delta
+            end
             if type(delta) ~= 'string' or delta == '' then
               return
             end
@@ -289,19 +406,8 @@ function M.chat(request)
             local elapsed_ms = elapsed_ms_since(started_at)
             if code ~= 0 or (status and status >= 400) or stream_error then
               local error_message_with_status = 'copilot api request failed: ' .. tostring(status or code)
-              local error_code = type(stream_error) == 'table' and stream_error.code or nil
               local error_body = error_message or (stream_error and vim.json.encode(stream_error)) or nil
               log.error(string.format('%s elapsed_ms=%.0f body=%s', error_message_with_status, elapsed_ms, format_body_for_log(error_body)))
-              if
-                status == 400
-                and (error_code == 'unsupported_api_for_model' or (error_body and error_body:match 'unsupported_api_for_model'))
-                and body.model
-                and not retried_auto
-              then
-                log.warn('copilot model unsupported by streaming chat completions, retrying with auto: ' .. tostring(body.model))
-                send_chat(AUTO_MODEL, true)
-                return
-              end
 
               if request.callback then
                 request.callback(nil, {
@@ -345,7 +451,7 @@ function M.chat(request)
 
       active_job = curl.json {
         method = 'POST',
-        url = endpoint .. '/chat/completions',
+        url = endpoint .. route,
         headers = headers,
         body = body,
         timeout = request.timeout or 30000,
@@ -356,19 +462,12 @@ function M.chat(request)
 
           local elapsed_ms = elapsed_ms_since(started_at)
           if response.status ~= 200 then
-            local error_code = response.json and response.json.error and response.json.error.code
-            if response.status == 400 and error_code == 'unsupported_api_for_model' and body.model and not retried_auto then
-              log.warn('copilot model unsupported by chat completions, retrying with auto: ' .. tostring(body.model))
-              send_chat(AUTO_MODEL, true)
-              return
-            end
-
             local error_message = 'copilot api request failed: ' .. tostring(response.status)
             log.error(string.format('%s elapsed_ms=%.0f body=%s', error_message, elapsed_ms, format_body_for_log(response.body)))
             if request.callback then
               request.callback(nil, {
                 requested_model = requested_model,
-                used_model = model or AUTO_MODEL,
+                used_model = model,
                 elapsed_ms = elapsed_ms,
                 error = error_message,
               })
@@ -378,12 +477,15 @@ function M.chat(request)
 
           local data = response.json
           local message = data and data.choices and data.choices[1] and data.choices[1].message and data.choices[1].message.content
+          if responses and data and data.status == 'completed' then
+            message = response_text(data)
+          end
           if type(message) ~= 'string' or message == '' then
             log.error('copilot response missing message body=' .. format_body_for_log(response.body))
             if request.callback then
               request.callback(nil, {
                 requested_model = requested_model,
-                used_model = model or AUTO_MODEL,
+                used_model = model,
                 elapsed_ms = elapsed_ms,
                 error = 'copilot returned no content',
               })
@@ -391,7 +493,7 @@ function M.chat(request)
             return
           end
 
-          local used_model = data.model or body.model or AUTO_MODEL
+          local used_model = data.model or model
           log.info(string.format('copilot response requested_model=%s used_model=%s elapsed_ms=%.0f', requested_model, used_model, elapsed_ms))
           emit_status('done', 'Response complete')
           if request.callback then
@@ -406,7 +508,39 @@ function M.chat(request)
       register_job(request, active_job)
     end
 
-    send_chat(request.model or AUTO_MODEL, false)
+    local tier = auto_tiers[requested_model]
+    if tier then
+      emit_status('routing', 'Selecting Copilot model')
+      headers['X-GitHub-Api-Version'] = '2026-08-01'
+      active_job = curl.json {
+        method = 'POST',
+        url = endpoint .. '/auto',
+        headers = vim.deepcopy(headers),
+        body = { prompt = request.prompt, tier = tier },
+        timeout = request.timeout or 10000,
+        callback = function(response)
+          if is_cancelled(request) then
+            return
+          end
+          local data = response.status == 200 and response.json
+          local selected = type(data) == 'table' and data.selected_model
+          local route = type(selected) == 'table' and model_route(selected)
+          if not route or type(selected.id) ~= 'string' or selected.id == '' or type(data.session_token) ~= 'string' or data.session_token == '' then
+            return fail('Copilot Auto could not route ' .. tier .. ' (HTTP ' .. tostring(response.status) .. ')')
+          end
+          -- A routing token is scoped to this request, not the shared model catalog.
+          headers['Copilot-Session-Token'] = data.session_token
+          send_chat { id = selected.id, path = route, limit = (selected.capabilities.limits or {}).max_output_tokens }
+        end,
+      }
+      register_job(request, active_job)
+    elseif routes[requested_model] then
+      send_chat(routes[requested_model])
+    else
+      M.list_models(function()
+        send_chat(routes[requested_model])
+      end, request)
+    end
   end)
   if auth_job then
     active_job = auth_job

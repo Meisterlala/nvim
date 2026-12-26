@@ -58,11 +58,13 @@ local lines = {
       content = {
         { type = 'thinking', thinking = 'private reasoning' },
         { type = 'toolCall', id = 'tool', name = 'bash', arguments = { secret = 'tool argument' } },
+        { type = 'toolCall', id = 'edit', name = 'edit', arguments = { path = 'lib.rs', edits = 'tool argument' } },
         { type = 'text', text = 'final implementation response' },
       },
     },
   },
-  json { type = 'session_info', id = 'i', parentId = 'h', name = 'Named Pi Session' },
+  json { type = 'message', id = 'edited', parentId = 'h', message = { role = 'toolResult', toolCallId = 'edit', content = 'tool output' } },
+  json { type = 'session_info', id = 'i', parentId = 'edited', name = 'Named Pi Session' },
   json { type = 'custom', id = 'j', parentId = 'i', customType = 'test', data = { ignored = true } },
   '{malformed',
 }
@@ -73,6 +75,8 @@ local parsed = assert(parser.parse(lines, {
   max_transcript_chars = 30000,
 }))
 
+assert(parsed.edited['/tmp/project/lib.rs'])
+assert_excludes(parsed.transcript, 'tool output')
 assert(parsed.id == 'session-id')
 assert(parsed.cwd == '/tmp/project')
 assert(parsed.title == 'Named Pi Session')

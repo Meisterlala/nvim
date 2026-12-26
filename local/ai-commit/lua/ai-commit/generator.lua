@@ -1,7 +1,7 @@
 local config = require 'ai-commit.config'
 local log = require('ai-commit.log').get
-local providers = require 'ai-commit.providers'
-local session_context = require 'ai-commit.session_context'
+local pipeline = require 'ai-commit.pipeline'
+local git = require 'ai-commit.context.git'
 local spinner_ui = require 'ai-commit.spinner'
 local state = require 'ai-commit.state'
 
@@ -10,7 +10,7 @@ local M = {}
 ---@param bufnr integer
 ---@return boolean
 local function buffer_has_content(bufnr)
-  local comment_char = session_context.comment_char()
+  local comment_char = git.comment_char()
   for _, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
     if not line:match('^' .. vim.pesc(comment_char)) and line:match '%S' then
       return true
@@ -97,6 +97,7 @@ function M.insert()
     return
   end
 
+  local changedtick = vim.api.nvim_buf_get_changedtick(bufnr)
   state.in_flight_buffers[bufnr] = true
   local spinner = spinner_ui.start(bufnr)
   local done = false
@@ -122,6 +123,10 @@ function M.insert()
   end
 
   local request_context = {
+    status = status,
+    on_context = function(collected)
+      context = collected
+    end,
     is_cancelled = function()
       return done or aborted
     end,
@@ -156,11 +161,13 @@ function M.insert()
       return
     end
 
-    if vim.api.nvim_buf_is_valid(bufnr) then
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].modifiable and vim.api.nvim_buf_get_changedtick(bufnr) == changedtick then
       local line_count = vim.api.nvim_buf_line_count(bufnr)
       insert_row = math.max(0, math.min(insert_row, line_count))
       vim.api.nvim_buf_set_lines(bufnr, insert_row, insert_row, false, vim.split(message, '\n'))
       logger.info 'Successfully inserted commit message'
+    else
+      logger.info 'Commit buffer changed while generating; preserving user edits'
     end
   end
 
@@ -184,40 +191,7 @@ function M.insert()
     end,
   })
 
-  session_context.collect(function(collected_context)
-    if done then
-      return
-    end
-    if not collected_context then
-      finalize(nil)
-      return
-    end
-    context = collected_context
-    providers.generate_commit_message(
-      context.branch,
-      context.recent_commits,
-      context.session_summary,
-      context.diff_stat,
-      context.diff,
-      context.refinement_recent_commits,
-      function(message)
-        finalize(message)
-      end,
-      status,
-      vim.tbl_extend('force', request_context, { status_action = 'Generating commit message' })
-    )
-  end, {
-    is_cancelled = function()
-      return done or aborted
-    end,
-    on_update = function(updated_context)
-      context = updated_context
-    end,
-    status_callback = status,
-    summarize_session = function(session, callback)
-      providers.summarize_session(session, callback, status, request_context)
-    end,
-  })
+  pipeline.run(request_context, finalize)
 end
 
 return M

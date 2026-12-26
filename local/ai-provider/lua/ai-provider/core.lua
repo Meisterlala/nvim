@@ -28,6 +28,11 @@ local function model_display(provider, model)
   return provider .. '/' .. model
 end
 
+local function picker_label(provider, model)
+  local format = providers[provider].picker_label
+  return format and format(model) or model
+end
+
 local function table_is_empty(value)
   if type(value) ~= 'table' then
     return true
@@ -539,7 +544,7 @@ local function collect_models(callback)
   for _, provider in ipairs(provider_names) do
     M.list_models(provider, function(models)
       for _, model in ipairs(models or {}) do
-        table.insert(all, { provider = provider, model = model, label = model_display(provider, model) })
+        table.insert(all, { provider = provider, model = model, label = model_display(provider, picker_label(provider, model)) })
       end
 
       pending = pending - 1
@@ -604,7 +609,7 @@ function M.select_model(provider)
           prompt = 'Select ' .. provider .. ' model:',
           format_item = function(model)
             local marker = model == current and '✓ ' or '  '
-            return marker .. model
+            return marker .. picker_label(provider, model)
           end,
         }, function(choice)
           if not choice then
@@ -953,7 +958,9 @@ function M.setup(opts)
 
   vim.defer_fn(function()
     for _, provider in ipairs(M.list_providers()) do
-      M.list_models(provider, function() end)
+      if provider ~= 'copilot' then
+        M.list_models(provider, function() end)
+      end
     end
   end, 1000)
 end
