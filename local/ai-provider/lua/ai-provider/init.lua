@@ -8,6 +8,9 @@
 ---@class AiProviderProviderConfig
 ---@field default_model string Default model used when no persisted model exists for this provider.
 ---@field timeout? integer Optional provider timeout in milliseconds.
+---@field endpoint? string llama.cpp server URL with or without /v1. Overridden by LLAMA_CPP_ENDPOINT.
+---@field api_key? string Optional bearer token. Overridden by LLAMA_CPP_API_KEY.
+---@field discovery_timeout? integer Model discovery timeout in milliseconds.
 ---@field context_size? integer Optional provider-wide default context size.
 ---@field keep_alive? string|integer Optional provider-wide keep-alive/unload timeout. Ollama accepts values like `4h`, `10m`, or `0`.
 ---@field ps_timeout? integer Optional loaded-model inspection timeout in milliseconds. Used by Ollama for `/api/ps` before chat.

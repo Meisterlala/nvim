@@ -56,7 +56,8 @@ function M.json(request)
   local opts = {
     headers = json_headers(request.headers),
     body = body,
-    timeout = request.timeout or DEFAULT_TIMEOUT,
+    -- Plenary's timeout only applies to synchronous jobs.
+    raw = { '--max-time', tostring((request.timeout or DEFAULT_TIMEOUT) / 1000) },
     callback = function(response)
       local decoded = nil
       if type(response.body) == 'string' and response.body ~= '' then

@@ -4,6 +4,7 @@ local log = require 'ai-provider.log'
 local providers = {
   copilot = require 'ai-provider.providers.copilot',
   ollama = require 'ai-provider.providers.ollama',
+  ['llama-cpp'] = require 'ai-provider.providers.llama-cpp',
 }
 
 local provider_aliases = {
@@ -433,7 +434,7 @@ function M.check(provider, callback, opts)
     callback(false)
     return
   end
-  implementation.check(callback, opts)
+  implementation.check(callback, vim.tbl_extend('force', { provider_config = get_provider_config(provider) }, opts or {}))
 end
 
 function M.auth(provider, callback, opts)
@@ -442,7 +443,7 @@ function M.auth(provider, callback, opts)
     callback(false)
     return
   end
-  implementation.auth(callback, opts)
+  implementation.auth(callback, vim.tbl_extend('force', { provider_config = get_provider_config(provider) }, opts or {}))
 end
 
 function M.list_models(provider, callback, opts)

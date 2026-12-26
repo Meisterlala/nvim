@@ -11,6 +11,14 @@ return {
       copilot = {
         default_model = 'copilot-utility-small',
       },
+      ['llama-cpp'] = {
+        -- llama-swap or llama-server. LLAMA_CPP_ENDPOINT and LLAMA_CPP_API_KEY override these settings.
+        endpoint = 'http://127.0.0.1:11435',
+        -- api_key = '...', -- prefer the environment for secrets
+        default_model = 'auto', -- first discovered chat candidate unless you pick a model
+        discovery_timeout = 3000,
+        timeout = 180000,
+      },
       ollama = {
         default_model = 'gemma4:e2b',
         context_size = 1024 * 8,
