@@ -40,7 +40,7 @@ return {
         -- "kitty"   is the graph like https://github.com/isakbm/gitgraph.nvim - use https://github.com/rbong/flog-symbols if you don't use Kitty
         graph_style = 'kitty',
         -- Change the default way of opening neogit
-        kind = 'split_below',
+        kind = 'tab',
         -- Show message with spinning animation when a git command is running.
         process_spinner = false,
         git_services = {
