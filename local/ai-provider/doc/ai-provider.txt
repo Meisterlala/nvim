@@ -46,9 +46,15 @@ in Consumers, f opens structured filters, s cycles sort order, and r refreshes.
 On Providers: Enter browses models, r checks, A refreshes authentication, and
 R clears cooldowns. On Activity: Enter expands request attempts.
 
+Opening the dashboard or pressing r checks provider catalogs. The picker
+omits models from unreachable providers and unavailable Copilot entries.
+Copilot direct models marked hidden by the provider are omitted unless the
+catalog reports zero input and output prices. Auto routes remain separate.
+Refresh does not send test prompts or change existing assignments.
+
 Status marks: × unavailable/unsupported, ◷ cooling down, ◆ loaded,
-● verified, ○ untested. +N means additional fallbacks; ↳ marks retries or
-fallback attempts.
+● available. Available means selectable, not a guarantee of success.
++N means additional fallbacks; ↳ marks retries or fallback attempts.
 
 CONSUMERS & ROUTING                                    *ai-provider-routing*
 
@@ -104,7 +110,7 @@ Enter on a provider row browses its models. <Tab> or za expands provider
 details. r refreshes provider status and catalog metadata, A refreshes Copilot
 authentication using existing GitHub sign-in without launching a login flow,
 and R clears remembered provider cooldowns. Status marks show available,
-cooling, loaded, verified or untested state. :checkhealth ai-provider checks
+cooling, loaded or unavailable state. :checkhealth ai-provider checks
 curl and last known catalog status. Refresh never intentionally loads a model.
 
 ACTIVITY                                             *ai-provider-activity*

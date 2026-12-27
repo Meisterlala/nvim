@@ -325,11 +325,31 @@ local function filters()
   vim.fn.delete(ftmp, 'rf')
 end
 
+local function offline()
+  setup()
+  ai.setup { data_dir = tmp, legacy = tmp .. '/unused', cache = { persist = false }, providers = { ['llama-cpp'] = { adapter = adapter } } }
+  ai.refresh()
+  local online = discover
+  discover = function(_, done)
+    done(nil, { kind = 'network' })
+  end
+  local function rows()
+    ai.open { page = 'models' }
+    return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  end
+  local offline_rows = rows()
+  assert(not offline_rows:find('llama-cpp/', 1, true), offline_rows)
+  discover = online
+  assert(rows():find('llama-cpp/free', 1, true))
+  vim.fn.maparg('q', 'n', false, true).callback()
+end
+
 local ok, err = xpcall(function()
   routing()
   preferences()
   dashboard()
   filters()
+  offline()
 end, debug.traceback)
 vim.fn.delete(tmp, 'rf')
 assert(ok, err)

@@ -682,16 +682,12 @@ function M.open(s, opts, pages)
   end
   local v = current
   v.filter = empty_filter()
+  -- Cached metadata is useful for routing, but cannot establish reachability.
+  require('ai-provider').refresh()
   if opts.consumer then
     jump(v, opts.consumer)
   else
     show(v, page or s.opts.ui.default_page)
   end
-  vim.schedule(function()
-    if valid(v) then
-      require('ai-provider').refresh(nil, opts.force or false)
-      render(v)
-    end
-  end)
 end
 return M

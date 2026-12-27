@@ -13,6 +13,7 @@ local routes = {
   ['/v1/chat/completions'] = 'data: {"choices":[{"delta":{"content":"ok"}}]}\r\n\r\ndata: [DONE]\r\n\r\n',
   ['/broken'] = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n',
   ['/rate'] = '{"message":"rate"}',
+  ['/unsupported'] = '{"error":{"code":"model_not_supported"}}',
 }
 local calls = {}
 assert(server:listen(16, function()
@@ -36,6 +37,9 @@ assert(server:listen(16, function()
     end
     local payload = assert(routes[path], path)
     local status = path == '/rate' and '429 Too Many Requests\r\nRetry-After: 6' or '200 OK'
+    if path == '/unsupported' then
+      status = '400 Bad Request'
+    end
     client:write('HTTP/1.1 ' .. status .. '\r\nContent-Length: ' .. #payload .. '\r\n\r\n' .. payload:sub(1, 8))
     vim.schedule(function()
       client:write(payload:sub(9), function()
@@ -80,7 +84,7 @@ for _, id in ipairs { 'ollama', 'llama-cpp' } do
   end
 end
 local generate = require 'ai-provider.generate'
-for path, kind in pairs { ['/broken'] = 'interrupted', ['/rate'] = 'rate' } do
+for path, kind in pairs { ['/broken'] = 'interrupted', ['/rate'] = 'rate', ['/unsupported'] = 'unsupported' } do
   local failure
   generate({ progress = function() end }, url .. path, {}, { stream = true }, function(_, err)
     failure = err

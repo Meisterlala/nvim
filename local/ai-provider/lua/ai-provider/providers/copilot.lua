@@ -2,8 +2,6 @@ local http = require 'ai-provider.http'
 local generate = require 'ai-provider.generate'
 local read = require('ai-provider.storage').read
 local tiers = { ['auto-efficiency'] = 'efficiency', ['auto-balance'] = 'balance', ['auto-intelligence'] = 'intelligence' }
-local verified =
-  { ['gpt-4o-mini-2024-07-18'] = true, ['gpt-4o-2024-08-06'] = true, ['gpt-4o-2024-11-20'] = true, ['gpt-4.1-2025-04-14'] = true, ['gpt-5.4-nano'] = true }
 
 local function credentials()
   local dir = (vim.env.XDG_CONFIG_HOME or vim.fn.expand '~/.config') .. '/github-copilot/'
@@ -42,7 +40,8 @@ local function describe(m)
     path = path,
     reason = reason,
     billing = price,
-    verified = verified[m.id],
+    -- Copilot can offer paid models through Auto but not as direct choices.
+    hidden = m.model_picker_enabled == false and price ~= 'free',
     limits = { context = limits.max_context_window_tokens, input = limits.max_prompt_tokens, output = limits.max_output_tokens },
     capabilities = { chat = cap.type == 'chat', stream = support.streaming, reasoning = support.reasoning, vision = support.vision, tools = support.tool_calls },
   }

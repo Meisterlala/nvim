@@ -15,6 +15,10 @@ end
 
 local function failure(status, body, retry, code)
   local kind = 'network'
+  local data = status == 400 and decode(body)
+  if data and type(data.error) == 'table' and data.error.code == 'model_not_supported' then
+    return { kind = 'unsupported', status = status }
+  end
   body = body:lower()
   if code == 28 then
     kind = 'timeout'

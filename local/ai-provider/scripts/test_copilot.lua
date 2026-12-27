@@ -16,9 +16,11 @@ local function model(id, price, route)
 end
 local paid = model('new-chat', 1, '/chat/completions')
 local free = model('new-free', 0, '/responses')
+local hidden = model('auto-only', 1, '/responses')
+hidden.model_picker_enabled, free.model_picker_enabled, paid.model_picker_enabled = false, false, true
 local disabled = model('disabled', 0, '/responses')
 disabled.policy = false
-local catalog = { paid, free, disabled, { id = 'other', capabilities = { type = 'embeddings' } }, model('gpt-4o-mini-2024-07-18', 0, '/chat/completions') }
+local catalog = { paid, free, hidden, disabled, { id = 'other', capabilities = { type = 'embeddings' } }, model('gpt-4o-mini-2024-07-18', 0, '/chat/completions') }
 function http.send(_, url, headers, body, event, done)
   if url:find('copilot_internal', 1, true) then
     tokens = tokens + 1
@@ -74,7 +76,20 @@ for _, m in ipairs(ai.catalog()) do
   seen[m.model] = m
 end
 assert(seen.other.reason and seen.disabled.reason and seen['copilot-utility-small'].actual)
-assert(seen['new-free'].billing == 'free' and seen['new-chat'].billing == 'metered' and not seen['new-chat'].verified)
+assert(seen['new-free'].billing == 'free' and seen['new-chat'].billing == 'metered')
 assert(seen['new-free'].limits.input == 64000)
+ai.open { page = 'models' }
+local function dashboard()
+  return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+end
+assert(dashboard():find('7/7 entries', 1, true), dashboard())
+assert(not dashboard():find('copilot/disabled', 1, true) and not dashboard():find('copilot/other', 1, true))
+vim.fn.maparg('f', 'n', false, true).callback()
+assert(dashboard():find('7 of 7 models match', 1, true), dashboard())
+assert(not dashboard():find('Untested', 1, true))
+assert(seen['auto-only'].hidden and not seen['new-free'].hidden and not seen['new-chat'].hidden)
+hidden.model_picker_enabled = true
+ai.open { page = 'models' }
+assert(dashboard():find('8/8 entries', 1, true), dashboard())
 vim.fn.delete(root, 'rf')
 print 'ai-provider Copilot fixtures passed'

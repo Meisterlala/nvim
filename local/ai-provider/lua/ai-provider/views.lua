@@ -22,10 +22,8 @@ local function badge(m)
     return '◷'
   elseif m.loaded then
     return '◆'
-  elseif m.verified then
-    return '●'
   else
-    return '○'
+    return '●'
   end
 end
 local function style(m)
@@ -61,6 +59,16 @@ local function readable(v)
   return tostring(v)
 end
 
+local function provider_issue(p)
+  if not p then
+    return 'Provider not configured'
+  elseif p.pending.discover or not p.checked then
+    return 'Awaiting provider check'
+  elseif p.error then
+    return 'Provider unavailable: ' .. p.error.kind
+  end
+end
+
 local function inventory(s)
   local list = catalog.list(s)
   local map = {}
@@ -68,6 +76,8 @@ local function inventory(s)
   for _, m in ipairs(list) do
     local id = key(m)
     map[id] = m
+    m.provider_issue = provider_issue(s.providers[m.provider])
+    m.reason = m.provider_issue or m.reason
     m.users = {}
     m.calls = 0
     m.ok = 0
@@ -102,7 +112,11 @@ local function inventory(s)
       end
     end
   end
-  return list, map, ids
+  -- Keep failure details in the consumer map, never in the Copilot picker.
+  local visible = vim.tbl_filter(function(m)
+    return not m.provider_issue and not m.hidden and (m.provider ~= 'copilot' or not m.reason)
+  end, list)
+  return visible, map, ids
 end
 
 local function section(v, add, id, title, count)
@@ -121,7 +135,12 @@ local function providers(v, add, compact)
   end
   for _, id in ipairs(names) do
     local p = s.providers[id]
-    local count = vim.tbl_count(p.models or {})
+    local count = 0
+    for _, m in pairs(not provider_issue(p) and p.models or {}) do
+      if not m.hidden and (id ~= 'copilot' or not m.reason) then
+        count = count + 1
+      end
+    end
     local status = p.pending.discover and 'Refreshing…'
       or p.error and ('Failed: ' .. p.error.kind)
       or p.checked and 'Available'
@@ -266,8 +285,6 @@ end
 
 local status_options = {
   { 'available', 'Available' },
-  { 'verified', 'Verified' },
-  { 'untested', 'Untested' },
   { 'loaded', 'Loaded' },
   { 'cooling', 'Cooling down' },
   { 'unsupported', 'Unsupported' },
@@ -290,10 +307,6 @@ local capability_options = {
 local function filter_status(m, status)
   if status == 'available' then
     return not m.reason and not m.cool
-  elseif status == 'verified' then
-    return m.verified
-  elseif status == 'untested' then
-    return not m.reason and not m.verified
   elseif status == 'loaded' then
     return m.loaded
   elseif status == 'cooling' then
@@ -437,7 +450,7 @@ local function models(v, add, list)
   end
   add(('  %d/%d entries · sort: %s · filter: %s'):format(#filtered, #list, v.sort, filter_summary(v.filter)), 'Comment')
   if #filtered == 0 then
-    add('  No matches. Press f to change filters or Esc to clear them.', 'Comment')
+    add(#list == 0 and '  No models available. See Providers for status.' or '  No matches. Press f to change filters or Esc to clear them.', 'Comment')
   end
   add('    ' .. cell('Model', width) .. '  Context   Output   Billing    Used by', 'Title')
   local function value(m)
@@ -507,7 +520,7 @@ local function models(v, add, list)
         if m.name and m.name ~= m.model then
           detail('Name', m.name)
         end
-        detail('Compatibility', m.reason or (m.verified and 'verified' or 'untested') .. (m.cool and ' · ' .. m.cool or ''))
+        detail('Compatibility', m.reason or m.cool or (m.loaded and 'loaded' or 'available'))
         detail(
           'Context',
           ('advertised %s · configured %s · runtime %s'):format(
