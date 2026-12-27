@@ -184,10 +184,11 @@ local function consumers(v, add, compact, map, ids)
       local primary = t and (t.provider .. '/' .. name(t)) or 'No targets'
       local inherited = id ~= 'default' and not s.store.data.consumers[id]
       local left = '  ' .. cell(label, math.min(34, math.floor(v.width * 0.43))) .. '  '
+      local label_span = { 2, 2 + #label, 'Function' }
       if inherited then
-        add(left .. 'Default', nil, row, { { #left, #left + 7, 'Comment' } })
+        add(left .. 'Default', nil, row, { label_span, { #left, #left + 7, 'Comment' } })
       else
-        add(left .. primary .. (#list.targets > 1 and '   +' .. (#list.targets - 1) or ''), nil, row)
+        add(left .. primary .. (#list.targets > 1 and '   +' .. (#list.targets - 1) or ''), nil, row, { label_span })
       end
     end
     return
