@@ -9,15 +9,23 @@ return {
       'nvim-telescope/telescope.nvim', -- optional
     },
     config = function()
+      -- Neogit's memoizer keys on all arguments but has no invalidation API.
+      -- The sixth argument changes the cache key, not the five-argument Git query.
+      local log = require 'neogit.lib.git.log'
+      local list = log.list
+      local generation = 0
+      log.list = function(options, graph, files, hidden, graph_color)
+        return list(options, graph, files, hidden, graph_color, generation)
+      end
+
       vim.api.nvim_create_autocmd('User', {
         pattern = { 'NeogitCommitComplete', 'NeogitPushComplete', 'NeogitPullComplete', 'NeogitFetchComplete' },
         callback = function()
-          vim.defer_fn(function()
-            local status = require 'neogit.buffers.status'
-            if status.is_open() then
-              status.instance():dispatch_refresh(nil, 'neogit_operation_complete')
-            end
-          end, 100)
+          generation = generation + 1
+          local status = require 'neogit.buffers.status'
+          if status.is_open() then
+            status.instance():dispatch_refresh(nil, 'neogit_operation_complete')
+          end
         end,
       })
 
