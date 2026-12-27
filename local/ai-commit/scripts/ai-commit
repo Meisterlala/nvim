@@ -1,0 +1,60 @@
+#!/usr/bin/env -S nvim -u NONE -l
+local usage = 'Usage: ai-commit [--commit|-c]\nPrint a message for staged changes. With --commit, also commit them.'
+local function fail(message)
+  io.stderr:write('ai-commit: ', message, '\n')
+  os.exit(1)
+end
+
+local commit = arg[1] == '--commit' or arg[1] == '-c'
+if #arg == 1 and (arg[1] == '--help' or arg[1] == '-h') then
+  io.write(usage, '\n')
+  return
+elseif #arg > 1 or (#arg == 1 and not commit) then
+  fail(usage)
+end
+
+local root = vim.system({ 'git', 'rev-parse', '--show-toplevel' }):wait()
+if root.code ~= 0 then
+  fail 'not in a Git working tree'
+end
+vim.fn.chdir((root.stdout:gsub('\n$', '')))
+local staged = vim.system({ 'git', 'diff', '--cached', '--quiet', '--no-ext-diff' }):wait()
+if staged.code ~= 1 then
+  fail(staged.code == 0 and 'no staged changes' or staged.stderr)
+end
+
+-- Use the editor's provider settings without loading the interactive config.
+for _, name in ipairs { 'ai-provider', 'ai-commit' } do
+  local spec = require('plugins.' .. name)
+  vim.opt.rtp:append(spec.dir)
+  require(name).setup(spec.opts)
+end
+-- Enable OpenCode's plenary.job after setup, skipping the optional editor logger.
+vim.opt.rtp:append(vim.fn.stdpath 'data' .. '/lazy/plenary.nvim')
+
+local finished, message
+require('ai-commit.pipeline').run({
+  status = function() end,
+  is_cancelled = function()
+    return false
+  end,
+}, function(result)
+  message, finished = result, true
+end)
+if not vim.wait(15 * 60 * 1000, function()
+  return finished
+end) then
+  fail 'generation interrupted or timed out'
+end
+if not message or vim.trim(message) == '' then
+  fail 'generation failed or the index changed; try again'
+end
+
+if commit then
+  local result = vim.system({ 'git', 'commit', '--quiet', '-m', message }):wait()
+  io.stderr:write(result.stdout, result.stderr)
+  if result.code ~= 0 then
+    os.exit(result.code)
+  end
+end
+io.write(message, '\n')
