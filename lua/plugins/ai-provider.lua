@@ -2,96 +2,53 @@
 return {
   dir = vim.fn.stdpath 'config' .. '/local/ai-provider',
   name = 'ai-provider',
-  event = 'VeryLazy',
   cmd = { 'AIProvider' },
-  dependencies = { 'nvim-lua/plenary.nvim' },
   opts = {
-    default_provider = 'ollama',
+    ui = { layout = 'split' }, -- 'float', 'split' (bottom half), or 'tab'
+    defaults = { targets = { { provider = 'ollama', model = 'gemma4:e2b' } } },
+    -- Visible even before the gitcommit filetype loads.
+    consumers = {
+      ['ai-commit.message'] = { group = 'AI Commit', name = 'Commit Message', short = 'MSG' },
+      ['ai-commit.summary'] = { group = 'AI Commit', name = 'Session Summary', short = 'SUM' },
+      ['ai-commit.refine'] = { group = 'AI Commit', name = 'Refinement', short = 'REF' },
+    },
     providers = {
-      copilot = {
-        default_model = 'copilot-utility-small',
-      },
+      copilot = { default_model = 'copilot-utility-small', timeout = 30000 },
       ['llama-cpp'] = {
-        -- llama-swap or llama-server. LLAMA_CPP_ENDPOINT and LLAMA_CPP_API_KEY override these settings.
         endpoint = 'http://127.0.0.1:11435',
-        -- api_key = '...', -- prefer the environment for secrets
-        default_model = 'auto', -- first discovered chat candidate unless you pick a model
+        default_model = 'auto',
         discovery_timeout = 3000,
         timeout = 180000,
       },
       ollama = {
         default_model = 'gemma4:e2b',
-        context_size = 1024 * 8,
+        context_size = 8192,
         timeout = 180000,
         keep_alive = '1h',
-        models = {
-          ['gemma4:e2b 32k'] = {
-            model = 'gemma4:e2b',
-            context_size = 1024 * 32,
+        presets = {
+          ['gemma4:e2b'] = {
+            ['32k'] = { context_size = 32768 },
+            ['32k fast'] = { context_size = 32768, think = false },
+            ['64k'] = { context_size = 65536 },
+            ['64k fast'] = { context_size = 65536, think = false },
           },
-          ['gemma4:e2b 32k fast'] = {
-            model = 'gemma4:e2b',
-            context_size = 1024 * 32,
-            think = false,
-          },
-          ['gemma4:e2b 64k'] = {
-            model = 'gemma4:e2b',
-            context_size = 1024 * 64,
-          },
-          ['gemma4:e2b 64k fast'] = {
-            model = 'gemma4:e2b',
-            context_size = 1024 * 64,
-            think = false,
-          },
-          ['qwen3.5:4b 64k'] = {
-            model = 'qwen3.5:4b',
-            context_size = 1024 * 64,
-          },
-          ['qwen3.5:4b 128k'] = {
-            model = 'qwen3.5:4b',
-            context_size = 1024 * 128,
-          },
-          ['qwen3.5:4b 128k fast'] = {
-            model = 'qwen3.5:4b',
-            context_size = 1024 * 128,
-            think = false,
-          },
-          ['qwen3.5:4b 256k fast'] = {
-            model = 'qwen3.5:4b',
-            context_size = 1024 * 256,
-            think = false,
+          ['qwen3.5:4b'] = {
+            ['64k'] = { context_size = 65536 },
+            ['128k'] = { context_size = 131072 },
+            ['128k fast'] = { context_size = 131072, think = false },
+            ['256k fast'] = { context_size = 262144, think = false },
           },
         },
       },
     },
   },
   keys = {
-    {
-      '<leader>pd',
-      function()
-        require('ai-provider').select_model()
-      end,
-      desc = 'AI [P]rovider [D]efault Model',
-    },
-    {
-      '<leader>ps',
-      function()
-        require('ai-provider').select_source_model()
-      end,
-      desc = 'AI [P]rovider Set [S]pecific Consumer Model',
-    },
-    {
-      '<leader>pc',
-      '<cmd>AIProvider ollama check<cr>',
-      desc = 'AI [P]rovider [C]heck Ollama',
-    },
-    {
-      '<leader>pl',
-      '<cmd>AIProvider models<cr>',
-      desc = 'AI [P]rovider [L]ist Models',
-    },
+    { '<leader>pp', '<cmd>AIProvider toggle<cr>', desc = 'Toggle AI Provider dashboard' },
+    { '<leader>pl', '<cmd>AIProvider models<cr>', desc = 'AI Provider models' },
+    { '<leader>ps', '<cmd>AIProvider consumers<cr>', desc = 'AI Provider consumers' },
+    { '<leader>pd', '<cmd>AIProvider consumer default<cr>', desc = 'AI Provider defaults' },
+    { '<leader>pc', '<cmd>AIProvider providers<cr>', desc = 'AI Provider status' },
+    { '<leader>pa', '<cmd>AIProvider activity<cr>', desc = 'AI Provider activity' },
+    { '<leader>pr', '<cmd>AIProvider refresh<cr>', desc = 'AI Provider refresh' },
   },
-  config = function(_, opts)
-    require('ai-provider').setup(opts)
-  end,
 }

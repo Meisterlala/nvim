@@ -11,22 +11,10 @@ function M.setup(opts)
   config.setup(opts)
 
   local logger = log()
-  local ok, ai_provider = pcall(require, 'ai-provider')
-  if ok then
-    local sources = {
-      { id = config.summary_source_id, name = 'AI Commit: Session Summary' },
-      { id = config.message_source_id, name = 'AI Commit: Commit Message' },
-      { id = config.refine_source_id, name = 'AI Commit: Refinement' },
-    }
-    for _, source in ipairs(sources) do
-      ai_provider.register_source(source.id, { name = source.name })
-      local source_id = source.id
-      local selection = ai_provider.get_source_selection(source_id)
-      if selection then
-        logger.info('Using AI provider source=' .. source_id .. ' model=' .. selection.label)
-      end
-    end
-  end
+  local ai = require 'ai-provider'
+  ai.register(config.message_source_id, { group = 'AI Commit', name = 'Commit Message' })
+  ai.register(config.summary_source_id, { group = 'AI Commit', name = 'Session Summary' })
+  ai.register(config.refine_source_id, { group = 'AI Commit', name = 'Refinement' })
 
   state.ns_id = vim.api.nvim_create_namespace 'ai_commit_spinner'
 
@@ -35,10 +23,6 @@ function M.setup(opts)
     group = vim.api.nvim_create_augroup('AICommitMessage', { clear = true }),
     callback = function()
       logger.debug 'gitcommit FileType autocmd triggered'
-      vim.keymap.set('n', '<leader>ga', generator.insert, {
-        buffer = true,
-        desc = '[G]it [A]I commit message',
-      })
       vim.schedule(generator.insert)
     end,
   })

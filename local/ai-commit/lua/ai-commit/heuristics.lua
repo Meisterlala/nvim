@@ -193,25 +193,29 @@ function M.validate(message, ctx)
 
   check_lines(failures, warnings, message, BODY_MAX)
   if ctx then
-    local subject = message:match '^[^\n]+'
+    local subject = message:match '^[^\n]+' or ''
+    local kind = subject:lower():match '^([%a][%w-]*)'
+    if (ctx.only == 'test' or ctx.only == 'docs') and (kind == 'feat' or kind == 'perf') then
+      table.insert(failures, 'only ' .. ctx.only .. ' files changed; describe their purpose, not a new runtime capability')
+    end
     if ctx.history and ctx.history[subject:lower()] then
       table.insert(failures, 'do not repeat an earlier commit; describe this staged change')
     end
-    for ref in message:gmatch '#%d+' do
-      if not (ctx.branch or ''):find(ref, 1, true) and not (ctx.intent or ''):find(ref, 1, true) then
-        local found = false
-        for _, file in ipairs(ctx.files) do
-          for _, hunk in ipairs(file.hunks) do
-            if hunk.compact:find(ref, 1, true) then
-              found = true
-              break
-            end
-          end
-          if found then
-            break
-          end
+    if message:find '#%d' then
+      local refs = {}
+      local function collect(text)
+        for ref in (text or ''):gmatch '#%d+' do
+          refs[ref] = true
         end
-        if not found then
+      end
+      collect(ctx.branch)
+      for _, file in ipairs(ctx.files) do
+        for _, hunk in ipairs(file.hunks or {}) do
+          collect(hunk.compact)
+        end
+      end
+      for ref in message:gmatch '#%d+' do
+        if not refs[ref] and not (ctx.user_refs and ctx.user_refs[ref]) then
           table.insert(failures, 'omit issue references not supported by the staged evidence')
           break
         end
@@ -245,24 +249,54 @@ function M.normalize(message)
 
   local lines = vim.split(trimmed, '\n', { plain = true })
   local subject = vim.trim(lines[1]):gsub('%.+$', ''):gsub('%s+', ' ')
+  subject = subject:gsub('^`([^`]+)`$', '%1'):gsub('^%*%*([^*]+)%*%*$', '%1')
+  subject = subject:gsub('^([%a][%w%-]*%b()!?)%s*:%s*', '%1: '):gsub('^([%a][%w%-]*!?)%s*:%s*', '%1: ')
   subject = subject:gsub('^(%a+)', string.lower):gsub('^([^:]+: )(%u)', function(prefix, initial)
     return prefix .. initial:lower()
   end)
-  local normalized = { subject }
-  local blank = true
+  local normalized, paragraph = { subject }, {}
+  local function flush()
+    if #paragraph == 0 then
+      return
+    end
+    normalized[#normalized + 1] = ''
+    vim.list_extend(normalized, wrap_line(table.concat(paragraph, ' '), BODY_MAX))
+    paragraph = {}
+  end
+  local footer, blank, repeats = false, true, 0
   for idx = 2, #lines do
     local line = vim.trim(lines[idx]):gsub('^[-*+]%s+', '')
+    if line:lower():match '^breaking[ %-]change:%s*%S' then
+      line = 'BREAKING CHANGE: ' .. line:gsub('^[^:]+:%s*', '')
+      -- Display an already-declared break in one-line logs, too. Validation
+      -- still accepts either Conventional Commits representation on its own.
+      normalized[1] = normalized[1]:gsub('^([%a][%w%-]*%b()): ', '%1!: '):gsub('^([%a][%w%-]*): ', '%1!: ')
+    end
     if line == '' then
+      flush()
       blank = true
+    elseif footer or valid_footer(line) then
+      flush()
+      if not footer or blank then
+        normalized[#normalized + 1] = ''
+      end
+      footer, blank = true, false
+      vim.list_extend(normalized, wrap_line(line, BODY_MAX))
     else
-      if blank then
-        table.insert(normalized, '')
+      -- Reflow complete paragraphs, not each already-wrapped input line.
+      -- Repeated identical lines are model loops, not additional rationale.
+      if paragraph[#paragraph] == line then
+        repeats = repeats + 1
+      else
+        paragraph[#paragraph + 1] = line
       end
       blank = false
-      vim.list_extend(normalized, wrap_line(line, BODY_MAX))
     end
   end
-
+  if not footer and #normalized == 1 and #paragraph == 1 and repeats >= BODY_LINE_HARD_MAX then
+    return subject
+  end
+  flush()
   return table.concat(normalized, '\n')
 end
 

@@ -1,5 +1,6 @@
 -- nvim --headless -u NONE -l local/ai-commit/scripts/replay.lua REPO REV [REPO REV ...]
--- No network by default. AI_COMMIT_REPLAY_MODEL enables a local Ollama model only.
+-- Offline by default. AI_COMMIT_REPLAY_MODEL selects local Ollama unless explicitly
+-- set to copilot:gpt-5.4-nano, which sends filtered staged evidence to Copilot.
 local root = vim.fn.getcwd()
 local data = vim.fn.stdpath 'data'
 for _, dir in ipairs { root .. '/local/ai-commit', root .. '/local/ai-provider', data .. '/lazy/plenary.nvim' } do
@@ -12,29 +13,40 @@ local pipeline = require 'ai-commit.pipeline'
 local prompts = require 'ai-commit.prompts'
 local checks = require 'ai-commit.heuristics'
 local temp = vim.fn.tempname()
-local provider = model and require 'ai-provider.providers.ollama'
-vim.g.ollama_endpoint = 'http://127.0.0.1:11439'
-local calls = 0
-package.loaded['ai-provider'] = {
-  get_source_selection = function()
-    return { provider = 'ollama' }
-  end,
-  get_selected_model = function()
-    return model or 'offline'
-  end,
-  get_provider_config = function()
-    return { context_size = 16384, timeout = 90000 }
-  end,
-  chat = function(_, request)
-    calls = calls + 1
-    if not provider then
-      request.callback(nil)
-      return
+local backend = model == 'copilot:gpt-5.4-nano' and 'copilot' or 'ollama'
+if backend == 'copilot' then
+  model = 'gpt-5.4-nano'
+end
+local used, failed, calls
+-- Keep real preferences, routing and all non-selected providers out of replay.
+local ai = require 'ai-provider'
+if model then
+  ai.setup {
+    data_dir = temp .. '/data',
+    cache_dir = temp .. '/cache',
+    legacy = temp .. '/unused',
+    defaults = { targets = { { provider = backend, model = model } } },
+    routing = { fallback = false, timeout = 90000 },
+    providers = { [backend] = backend == 'ollama' and { endpoint = 'http://127.0.0.1:11439' } or {} },
+  }
+end
+local request = ai.request
+function ai.request(req)
+  if not model then
+    req.prepare { input_bytes = config.values.max_prompt_bytes }
+    return req.on_complete { ok = false, error = { kind = 'offline' } }
+  end
+  calls = calls + 1
+  local complete = req.on_complete
+  req.on_complete = function(result)
+    used = result.meta and result.meta.model or model
+    if not result.ok then
+      failed = result.error.kind
     end
-    request.model, request.context_size, request.think = model, 16384, false
-    provider.chat(request)
-  end,
-}
+    complete(result)
+  end
+  return request(req)
+end
 
 local function git(dir, ...)
   local result = vim.system({ 'git', '-C', dir, ... }):wait()
@@ -56,7 +68,7 @@ local function replay(path, rev)
   local expected = git(repo, 'diff', '--name-only', '-z', '--find-renames', parent, hash)
   vim.api.nvim_set_current_dir(dir)
   local ctx, finished, message
-  calls = 0
+  calls, used, failed = 0, nil, false
   pipeline.run({
     is_cancelled = function()
       return false
@@ -89,10 +101,13 @@ local function replay(path, rev)
   assert(table.concat(names, '\0') .. '\0' == expected, 'inventory mismatch')
   local prompt = assert(prompts.commit(ctx, config.values.max_prompt_bytes))
   assert(#prompt <= config.values.max_prompt_bytes)
-  assert(not prompt:find(git(repo, 'show', '-s', '--format=%s', hash), 1, true), 'target subject leaked into prompt')
+  local original = git(repo, 'show', '-s', '--format=%B', hash)
+  assert(not prompt:find(original:match '^[^\n]+', 1, true), 'target subject leaked into prompt')
   print(('%s %s files=%d omitted=%d hunks=%d symbols=%d bytes=%d calls=%d'):format(vim.fs.basename(repo), rev, #names, omitted, hunks, symbols, #prompt, calls))
-  print('  actual: ' .. git(repo, 'show', '-s', '--format=%s', hash))
-  print('  result: ' .. message:match '[^\n]+')
+  print('  original:\n    ' .. original:gsub('\n', '\n    '))
+  print(('  result (%s):\n    %s'):format(ctx.fallback and 'local fallback' or used or 'offline', message:gsub('\n', '\n    ')))
+  assert(not failed, 'model request failed: ' .. tostring(failed))
+  assert(not model or calls > 0, 'model was never called')
 end
 assert(#arg >= 2 and #arg % 2 == 0, 'expected REPO REV pairs')
 for _, name in ipairs { 'GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_COMMON_DIR' } do

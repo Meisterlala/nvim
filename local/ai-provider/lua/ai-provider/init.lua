@@ -1,239 +1,182 @@
----@meta
+---@class AIProviderTarget
+---@field provider string
+---@field model string
+---@field preset? string
 
----@class AiProviderPreferences
----@field default_provider? string Default provider used by chat calls without an explicit provider.
----@field sources? table<string, AiProviderSelection> Feature-specific provider/model preferences keyed by caller ID.
----@field [string] table Provider-specific preferences. Provider tables currently support `model`.
+---@class AIProviderBudget
+---@field input_tokens integer Estimated safe prompt size
+---@field input_bytes integer Estimated safe prompt size, in bytes
+---@field output_tokens integer Reserved output allowance
 
----@class AiProviderProviderConfig
----@field default_model string Default model used when no persisted model exists for this provider.
----@field timeout? integer Optional provider timeout in milliseconds.
----@field endpoint? string llama.cpp server URL with or without /v1. Overridden by LLAMA_CPP_ENDPOINT.
----@field api_key? string Optional bearer token. Overridden by LLAMA_CPP_API_KEY.
----@field discovery_timeout? integer Model discovery timeout in milliseconds.
----@field context_size? integer Optional provider-wide default context size.
----@field keep_alive? string|integer Optional provider-wide keep-alive/unload timeout. Ollama accepts values like `4h`, `10m`, or `0`.
----@field ps_timeout? integer Optional loaded-model inspection timeout in milliseconds. Used by Ollama for `/api/ps` before chat.
----@field think? boolean Optional Ollama thinking mode override for reasoning models.
----@field models? table<string, string|AiProviderModelConfig> Optional logical model profiles. Keys are selectable model names.
+---@class AIProviderError
+---@field kind string
+---@field status? integer
+---@field retry? number Retry-After in milliseconds
 
----@class AiProviderSelection
----@field provider string Provider name.
----@field model string Model/profile name. This is a reference to the configured model name, not copied options.
----@field label? string Display label, usually `provider/model`.
----@field name? string Human-readable source name when used for source registration.
+---@class AIProviderResult
+---@field ok boolean
+---@field text? string Authoritative final response
+---@field error? AIProviderError
+---@field meta? table
+---@field attempts table[]
 
----@class AiProviderModelConfig
----@field model string Underlying provider model name.
----@field context_size? integer Optional model-specific context size override.
----@field timeout? integer Optional model-specific request timeout in milliseconds.
----@field think? boolean Optional Ollama thinking mode override for this logical model profile.
+---@class AIProviderRequest
+---@field consumer string
+---@field prompt? string
+---@field prepare? fun(budget: AIProviderBudget): { prompt: string }|nil Called separately for each eligible target
+---@field requirements? table<string,boolean>
+---@field stream? boolean
+---@field max_output_tokens? integer
+---@field max_input_bytes? integer
+---@field context_ratio? number
+---@field chars_per_token? number
+---@field on_stream? fun(event: { type: 'reset'|'delta', text?: string })
+---@field on_status? fun(status: { phase: string, model: string, provider: string })
+---@field on_complete fun(result: AIProviderResult)
 
----@class AiProviderConfig
----@field default_provider string Default provider used when no persisted default provider exists.
----@field providers table<string, AiProviderProviderConfig> Required provider defaults.
-
----@class AiProviderChatMeta
----@field requested_model string Model requested by the caller.
----@field used_model string Model reported by the provider response.
----@field elapsed_ms number Request duration in milliseconds.
----@field done_reason? string Provider stop reason, if reported.
----@field error? string Provider/runtime error when `message` is nil.
----@field total_duration? integer Provider total duration in nanoseconds, when reported.
----@field load_duration? integer Initial model load duration in nanoseconds, when reported.
----@field prompt_eval_count? integer Prompt tokens evaluated, when reported.
----@field prompt_eval_duration? integer Prompt evaluation duration in nanoseconds, when reported.
----@field eval_count? integer Generated tokens evaluated, when reported.
----@field eval_duration? integer Generation duration in nanoseconds, when reported.
-
----@class AiProviderStatus
----@field provider string Provider name.
----@field phase string Standard phase, for example `loading`, `loaded`, `context`, `thinking`, `generating`, `done`, or `error`.
----@field message string Human-readable status message.
----@field model? string Model/profile name.
----@field used_model? string Raw provider model name.
----@field tokens? integer Token count when the provider reports one.
----@field tokens_per_second? number Generation throughput when the provider reports enough timing data.
----@field elapsed_ms? number Elapsed duration in milliseconds.
-
----@class AiProviderChatRequest
----@field source_id? string Caller/source ID, for example `ai-commit`. Used for logging and source-specific model preferences.
----@field provider? string Provider name. Defaults to `get_default_provider()`.
----@field model? string Model name. Defaults to the selected model for the provider.
----@field prompt string User prompt to send to the provider.
----@field stream? boolean Whether the provider should stream chunks. Defaults to true when supported.
----@field max_tokens? integer Maximum generated tokens/provider equivalent.
----@field context_size? integer Per-request context size override.
----@field timeout? integer Per-request timeout in milliseconds.
----@field keep_alive? string|integer Per-request keep-alive/unload timeout override.
----@field ps_timeout? integer Per-request loaded-model inspection timeout in milliseconds.
----@field think? boolean Per-request Ollama thinking mode override.
----@field on_chunk? fun(chunk: string, raw: table, kind: string) Called for each streamed chunk. `kind` is `thinking` or `message`.
----@field on_status? fun(status: AiProviderStatus) Called with standardized provider progress updates.
----@field status_interval? integer Minimum milliseconds between same-phase status updates. Defaults to the provider's status throttle.
----@field callback? fun(message: string|nil, meta: AiProviderChatMeta|nil) Called once the request finishes.
----@field is_cancelled? fun(): boolean Optional cancellation predicate.
----@field register_http_job? fun(job: table) Receives the provider job/process for external cancellation.
-
----@class AiProvider
 local M = {}
-
-local core = require 'ai-provider.core'
-
----@param name string Provider name, for example `ollama`.
----@return table|nil provider Active provider implementation table. Returns nil for known but unconfigured providers.
-function M.get_provider(name)
-  return core.get_provider(name)
+local s
+local pages = { 'overview', 'models', 'consumers', 'providers', 'activity' }
+local layouts = { 'tab', 'split', 'float' }
+local function ids()
+  local result = vim.tbl_keys(s.providers)
+  table.sort(result)
+  return result
 end
-
----@param name string Provider name, for example `ollama`.
----@return AiProviderProviderConfig|nil config Active provider config.
-function M.get_provider_config(name)
-  return core.get_provider_config(name)
+function M.register(id, info)
+  assert(type(id) == 'string' and id ~= 'default' and type(info.name) == 'string')
+  s.consumers[id] = vim.tbl_extend('force', s.consumers[id] or {}, info)
+  s.changed()
 end
-
----@return string[] providers Configured provider names.
-function M.list_providers()
-  return core.list_providers()
+---@param req AIProviderRequest
+---@return {cancel: fun(self: table)}
+function M.request(req)
+  return require('ai-provider.router').request(s, req)
 end
-
----@return string|nil provider Default provider name, or nil before valid setup.
-function M.get_default_provider()
-  return core.get_default_provider()
+function M.catalog()
+  return require('ai-provider.catalog').list(s)
 end
-
----@param provider string Provider name.
----@return boolean saved Whether the provider was saved as default.
-function M.set_default_provider(provider)
-  return core.set_default_provider(provider)
+function M.consumers()
+  return vim.deepcopy(s.consumers)
 end
-
----@param provider string Provider name.
----@param source_id? string Caller/source ID.
----@return string|nil model Selected model for the provider.
-function M.get_selected_model(provider, source_id)
-  return core.get_selected_model(provider, source_id)
+function M.health()
+  local result = {}
+  for id, p in pairs(s.providers) do
+    result[id] = { updated = p.updated, error = p.error and p.error.kind, latency = p.latency }
+  end
+  return result
 end
-
----@param provider string Provider name.
----@param model string Model name.
----@return boolean saved Whether the model preference was saved.
-function M.set_selected_model(provider, model)
-  return core.set_selected_model(provider, model)
+function M.refresh(id, force)
+  for _, name in ipairs(id and { id } or ids()) do
+    require('ai-provider.catalog').refresh(s, assert(s.providers[name], 'Unknown provider: ' .. name), force ~= false)
+  end
 end
-
----@param source_id string Caller/source ID.
----@return AiProviderSelection|nil selection Source-specific selection.
-function M.get_source_selection(source_id)
-  return core.get_source_selection(source_id)
+---@param opts? {page?: 'overview'|'models'|'consumers'|'providers'|'activity', consumer?: string, force?: boolean, layout?: 'tab'|'split'|'float', toggle?: boolean}
+function M.open(opts)
+  opts = opts or {}
+  if opts.consumer then
+    assert(opts.consumer == 'default' or s.consumers[opts.consumer], 'Unknown consumer: ' .. opts.consumer)
+    opts.page = 'consumers'
+  end
+  assert(vim.tbl_contains(pages, opts.page or s.opts.ui.default_page), 'Unknown AI Provider page')
+  assert(not opts.layout or vim.tbl_contains(layouts, opts.layout), 'Invalid dashboard layout')
+  require('ai-provider.ui').open(s, opts, pages)
 end
-
----@param source_id string Caller/source ID.
----@param provider string Provider name.
----@param model string Model name.
----@return boolean saved Whether the source preference was saved.
-function M.set_source_selection(source_id, provider, model)
-  return core.set_source_selection(source_id, provider, model)
-end
-
----@param source_id string Caller/source ID.
----@return boolean saved Whether the source preference was cleared.
-function M.clear_source_selection(source_id)
-  return core.clear_source_selection(source_id)
-end
-
----@return string[] sources Known source IDs.
-function M.list_sources()
-  return core.list_sources()
-end
-
----@param source_id string Caller/source ID.
----@return string|nil name Human-readable source name, or source ID when no custom name exists.
-function M.get_source_name(source_id)
-  return core.get_source_name(source_id)
-end
-
----@param source_id string Caller/source ID.
----@param opts? AiProviderSelection Optional source metadata and initial provider/model selection.
----@return boolean saved Whether the source was registered.
-function M.register_source(source_id, opts)
-  return core.register_source(source_id, opts)
-end
-
----@param provider string Provider name.
----@param callback fun(working: boolean)
----@param opts? table Provider-specific check options.
-function M.check(provider, callback, opts)
-  return core.check(provider, callback, opts)
-end
-
----@param provider string Provider name.
----@param callback fun(authenticated: boolean)
----@param opts? table Provider-specific auth options.
-function M.auth(provider, callback, opts)
-  return core.auth(provider, callback, opts)
-end
-
----@param provider string Provider name.
----@param callback fun(models: string[]|nil)
----@param opts? table Provider-specific list options.
-function M.list_models(provider, callback, opts)
-  return core.list_models(provider, callback, opts)
-end
-
----Chat with the default provider, or with an explicit provider when called as
----`chat('ollama', request)`. Responses are delivered via `request.callback`.
----@param request_or_provider AiProviderChatRequest|string Prompt string, request table, or explicit provider name.
----@param callback_or_request? fun(message: string|nil, meta: AiProviderChatMeta|nil)|AiProviderChatRequest Callback for prompt strings, or request table for explicit providers.
----@return table|nil job Provider job/process handle.
-function M.chat(request_or_provider, callback_or_request)
-  return core.chat(request_or_provider, callback_or_request)
-end
-
----@param provider string Provider name.
----@param request AiProviderChatRequest Chat request.
----@return table|nil job Provider job/process handle.
-function M.chat_with(provider, request)
-  return core.chat_with(provider, request)
-end
-
----@param provider? string Provider name. Omit to pick across all providers.
-function M.select_model(provider)
-  return core.select_model(provider)
-end
-
----@param source_id? string Caller/source ID. Omit to pick from known sources first.
-function M.select_source_model(source_id)
-  return core.select_source_model(source_id)
-end
-
----@param arglead string Current command-line argument prefix.
----@param cmdline string Full command-line.
----@return string[] completions Matching command completions.
-function M.command_complete(arglead, cmdline)
-  return core.command_complete(arglead, cmdline)
-end
-
----@param args string[] Parsed `:AIProvider` arguments.
-function M.run_command(args)
-  return core.run_command(args)
-end
-
----Register user commands for the provider layer. `default_provider` and each
----registered provider's `default_model` are required config values; the plugin
----does not ship provider/model defaults.
----
----Command semantics:
----- `:AIProvider` opens the all-provider model picker.
----- `:AIProvider model` opens the all-provider model picker.
----- `:AIProvider model provider/model` sets the default provider and that provider's default model.
----- `:AIProvider sources` lists known caller/source IDs.
----- `:AIProvider source <id> model [provider/model]` picks or sets the model for one caller/source ID.
----- `:AIProvider default [provider]` shows or sets the default provider.
----- `:AIProvider <provider> model [model]` picks or sets only that provider's default model.
----@param opts AiProviderConfig
 function M.setup(opts)
-  return core.setup(opts)
+  local root = vim.fn.stdpath 'data' .. '/ai-provider'
+  opts = vim.tbl_deep_extend('force', {
+    data_dir = root,
+    legacy = root .. '-preferences.json',
+    cache_dir = vim.fn.stdpath 'cache' .. '/ai-provider',
+    defaults = { targets = {} },
+    providers = {},
+    consumers = {},
+    ui = { layout = 'tab', default_page = 'overview' },
+    cache = { persist = true, models = 300, capabilities = 86400, loaded = 5 },
+    routing = { timeout = 180000, connect = 3000, reserve = 10000, max_cooldown = 300000, recovery = true, fallback = true, stream = true },
+  }, opts or {})
+  assert(vim.tbl_contains(layouts, opts.ui.layout), 'Invalid dashboard layout')
+  for _, field in ipairs { 'timeout', 'first', 'idle', 'connect', 'reserve', 'max_cooldown', 'max_attempts' } do
+    local n = opts.routing[field]
+    assert(n == nil or (type(n) == 'number' and n > 0), 'Invalid routing.' .. field)
+  end
+  local state = { opts = opts, providers = {}, consumers = {}, health = {}, activity = {}, store = require('ai-provider.storage').open(opts) }
+  if s then
+    s.closed = true
+  end
+  s = state
+  function state.changed()
+    if state.redraw and not state.closed then
+      state.redraw()
+    end
+  end
+  for id, cfg in pairs(opts.providers) do
+    if cfg.enabled ~= false then
+      local factory = cfg.adapter or require('ai-provider.providers.' .. id)
+      local adapter = factory(cfg)
+      assert(type(adapter.discover) == 'function' and type(adapter.execute) == 'function', 'Invalid adapter: ' .. id)
+      s.providers[id] = { id = id, cfg = cfg, adapter = adapter, pending = {}, loaded_ttl = opts.cache.loaded, hits = 0, misses = 0 }
+    end
+  end
+  for id, info in pairs(opts.consumers) do
+    M.register(id, info)
+  end
+  for id in pairs(s.store.data.consumers) do
+    s.consumers[id] = s.consumers[id] or { name = id }
+  end
+  function state.reset(id)
+    for scope in pairs(state.health) do
+      if not id or scope == id or vim.startswith(scope, id .. '\0') or vim.startswith(scope, id .. ':billing:') then
+        state.health[scope] = nil
+      end
+    end
+    state.changed()
+  end
+  function state.auth(id)
+    local p = assert(state.providers[id], 'Unknown provider')
+    if p.adapter.invalidate then
+      p.adapter.invalidate()
+      p.path, p.models, p.updated = nil, nil, nil
+    end
+    state.reset(id)
+    M.refresh(id)
+  end
+  vim.api.nvim_create_user_command('AIProvider', function(cmd)
+    local action, id = unpack(cmd.fargs)
+    if action == 'toggle' then
+      M.open { toggle = true }
+    elseif vim.tbl_contains(layouts, action) then
+      M.open { layout = action, page = id }
+    elseif action == 'refresh' then
+      M.refresh(id)
+    elseif action == 'check' then
+      M.open { page = 'providers', force = true }
+    elseif action == 'auth' then
+      state.auth(id or 'copilot')
+    elseif action == 'reset-health' then
+      state.reset(id)
+    elseif action == 'consumer' then
+      M.open { consumer = id or 'default' }
+    else
+      M.open { page = action }
+    end
+  end, {
+    nargs = '*',
+    complete = function(lead, line)
+      local action = line:match 'AIProvider%s+(%S+)%s'
+      local choices = vim.list_extend(vim.deepcopy(pages), { 'toggle', 'refresh', 'check', 'consumer', 'auth', 'reset-health' })
+      vim.list_extend(choices, layouts)
+      if vim.tbl_contains(layouts, action) then
+        choices = pages
+      elseif action == 'consumer' then
+        choices = vim.list_extend({ 'default' }, vim.tbl_keys(s.consumers))
+      elseif action then
+        choices = ids()
+      end
+      return vim.tbl_filter(function(v)
+        return vim.startswith(v, lead)
+      end, choices)
+    end,
+  })
 end
-
 return M

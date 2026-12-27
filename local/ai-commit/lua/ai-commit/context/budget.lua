@@ -18,16 +18,23 @@ end
 
 local function candidates(ctx)
   local items = {}
-  local function add(priority, label, text, round)
+  local function add(priority, label, text, round, cleaned)
     if not text or text == '' then
       return
     end
-    local item = { priority = priority, round = round or 0, order = #items + 1, label = label, text = '\n' .. label .. ':\n' .. filter.clean(text) .. '\n' }
+    local item = {
+      priority = priority,
+      round = round or 0,
+      order = #items + 1,
+      label = label,
+      text = '\n' .. label .. ':\n' .. (cleaned and text or filter.clean(text)) .. '\n',
+    }
     items[#items + 1] = item
     return item
   end
-  add(980, 'Project style', ctx.instructions)
-  add(950, 'Staged inventory (file IDs)', M.inventory(ctx.files))
+  add(950, 'Staged inventory (file IDs)', M.inventory(ctx.files), nil, true)
+  add(945, 'Project style', ctx.instructions)
+  add(930, 'Structural evidence (not proof of intent)', ctx.behavior)
   add(940, 'Focus', ctx.focus)
   add(925, 'Possible motivation (not proof of changes)', ctx.intent)
   add(920, 'New test names and code comments (verify against the diff)', ctx.clues)
@@ -35,30 +42,26 @@ local function candidates(ctx)
     local label = 'File ' .. i
     add(905, label .. ' declaration hints (+added, -removed, ~header changed)', file.declarations)
     add(895, label .. ' details', file.note)
-    local seen = {}
+    local seen, strongest = {}, nil
     for j, hunk in ipairs(file.hunks) do
       local key = label .. ' ' .. hunk.header
-      local priority = file.primary and 900 or 820
+      local priority = file.primary and 900 or file.category == 'test' and 880 or 820
+      if hunk.same_as then
+        priority = 805
+      end
       local repeated = hunk.same_as and ('Same changed lines as file ' .. hunk.same_as)
-      local item = add(priority, key, repeated or hunk.compact, j)
+      local item = add(priority, key, repeated or hunk.compact, j, true)
       if item then
+        item.signal = hunk.replaced and 2 or hunk.behavior and 1 or 0
+        if not repeated and (not strongest or item.signal > strongest.signal) then
+          strongest = item
+        end
         -- Buy changed lines first; only pay for surrounding context after coverage.
         if not repeated and hunk.full ~= hunk.compact and #hunk.full < 4000 then
           item.expanded = '\n' .. key .. ':\n' .. hunk.full .. '\n'
         end
-        if #item.text > 1000 then
-          local excerpt = {}
-          local lines = vim.split(hunk.compact, '\n', { plain = true })
-          for n, line in ipairs(lines) do
-            local key_line = line:match '^[+-]%s*#' or line:match 'assert' or line:match 'expect%(' or line:match '^[+-]%s*[%w_]+%s*:'
-            local sample = (n - 1) % math.ceil(#lines / 6) == 0
-            if (n <= 2 or n > #lines - 2 or ((sample or key_line) and #excerpt < 12)) and #line <= 150 then
-              excerpt[#excerpt + 1] = line
-            end
-          end
-          if #excerpt > 0 then
-            item.short = '\n' .. key .. ' (sample only):\n' .. table.concat(excerpt, '\n') .. '\n'
-          end
+        if not repeated and hunk.sample then
+          item.short = '\n' .. key .. ' (sample only):\n' .. hunk.sample .. '\n'
         end
       end
       -- A short representation competes for space before any one file
@@ -73,12 +76,22 @@ local function candidates(ctx)
         end
       end
     end
+    -- One useful hunk per file before additional hunks from the same file.
+    if strongest then
+      strongest.coverage = true
+    end
   end
   add(810, 'Style hint', ctx.style)
   add(700, 'Repository / branch', (ctx.repository or '') .. ' / ' .. (ctx.branch or ''))
   table.sort(items, function(a, b)
     if a.priority ~= b.priority then
       return a.priority > b.priority
+    end
+    if a.coverage ~= b.coverage then
+      return a.coverage == true
+    end
+    if a.signal ~= b.signal and a.signal and b.signal then
+      return a.signal > b.signal
     end
     if a.round ~= b.round then
       return a.round < b.round
@@ -95,7 +108,7 @@ function M.pack(ctx, available)
     for _, level in ipairs { 'detail', 'expanded' } do
       for _, item in ipairs(items) do
         local upgrade = item[level]
-        if item.selected and upgrade and #upgrade <= 4000 and #upgrade - #item.selected <= remaining then
+        if item.selected and upgrade and #upgrade <= math.max(4000, available / 3) and #upgrade - #item.selected <= remaining then
           remaining = remaining + #item.selected - #upgrade
           item.selected = upgrade
         end
@@ -139,7 +152,7 @@ function M.pack(ctx, available)
       )
     end
     if item.selected then
-      if item.priority == 920 or item.priority == 925 or item.priority == 940 then
+      if item.priority >= 920 and item.priority <= 940 then
         -- Keep the short intent recap adjacent to the final generation request.
         recap[#recap + 1] = item.selected
       else

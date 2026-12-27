@@ -67,17 +67,12 @@ function M.exclude(git, files)
   end, files)
 end
 
-function M.metadata(git, ctx, history)
-  local function line(args)
-    return vim.trim(git(args) or '')
+function M.metadata(await, ctx, history)
+  local jobs = { root = { 'rev-parse', '--show-toplevel' }, branch = { 'branch', '--show-current' } }
+  if history then
+    jobs.email = { 'config', 'user.email' }
+    jobs.recent = { 'log', '-40', '--no-merges', '--format=%ae%x09%s' }
   end
-  ctx.root = line { 'rev-parse', '--show-toplevel' }
-  ctx.repository = vim.fs.basename(ctx.root)
-  ctx.branch = line { 'branch', '--show-current' }
-  if not history then
-    return
-  end
-  local email = line { 'config', 'user.email' }
   ctx.history = {}
   local scopes, seen = {}, {}
   local personal, repo = { count = 0, scoped = 0 }, { count = 0, scoped = 0 }
@@ -90,8 +85,35 @@ function M.metadata(git, ctx, history)
       end
     end
   end
-  if #args > 6 then
-    for subject in (git(args) or ''):gmatch '[^\n]+' do
+  if history and #args > 6 then
+    jobs.related = args
+  end
+  -- Metadata is optional and independent of blob reads. Bound slow history
+  -- walks so a large repository cannot stall the whole request.
+  local results = {}
+  await('git metadata', 1200, function(done)
+    local pending = vim.tbl_count(jobs)
+    for key, command in pairs(jobs) do
+      vim.system(vim.list_extend({ 'git' }, command), { cwd = ctx.cwd, timeout = 1000 }, function(result)
+        if result.code == 0 then
+          results[key] = result.stdout
+        end
+        pending = pending - 1
+        if pending == 0 then
+          done(true)
+        end
+      end)
+    end
+  end)
+  ctx.root = vim.trim(results.root or '')
+  ctx.repository = vim.fs.basename(ctx.root)
+  ctx.branch = vim.trim(results.branch or '')
+  if not history then
+    return
+  end
+  local email = vim.trim(results.email or '')
+  if results.related then
+    for subject in results.related:gmatch '[^\n]+' do
       local scope = subject:match '^%a+%(([%w_.%-]+)%)!?: '
       if scope and #scope <= 30 and not seen[scope] then
         scopes[#scopes + 1], seen[scope] = scope, true
@@ -101,7 +123,7 @@ function M.metadata(git, ctx, history)
       end
     end
   end
-  for author, subject in (git { 'log', '-40', '--no-merges', '--format=%ae%x09%s' } or ''):gmatch '([^\t\n]+)\t([^\n]+)' do
+  for author, subject in (results.recent or ''):gmatch '([^\t\n]+)\t([^\n]+)' do
     local bucket = author == email and personal or repo
     if subject:match '^%a+[%(!:]' then
       ctx.history[subject:lower()] = true

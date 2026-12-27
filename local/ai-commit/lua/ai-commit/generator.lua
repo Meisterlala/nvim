@@ -28,34 +28,9 @@ local function set_stage_status(spinner, stage_text, diff_meta, last_status_line
   local suffix = diff_meta and diff_meta.truncated and ' [truncated]' or ''
   local status_line = stage_text .. suffix
   local status_chunks = { { status_line, 'Comment' } }
-  local active_prefix, active_model, active_suffix = stage_text:match '^(Generating commit message with )(.+)( %(.-%))$'
-
+  local active_prefix, active_model, active_suffix = stage_text:match '^(.- with )(.+)( %(.-%))$'
   if not active_prefix then
-    active_prefix, active_model, active_suffix = stage_text:match '^(.-: Summarizing session with )(.+)( %(.-%))$'
-  end
-  if not active_prefix then
-    active_prefix, active_model, active_suffix = stage_text:match '^(%d+%. Refinement with )(.+)( %(.-%))$'
-  end
-  if not active_prefix then
-    active_prefix, active_model = stage_text:match '^(Generating commit message with )(.+)$'
-  end
-  if not active_prefix then
-    active_prefix, active_model = stage_text:match '^(Ollama: Loading model )(.+)$'
-  end
-  if not active_prefix then
-    active_prefix, active_model = stage_text:match '^(Ollama: Loaded model )(.+)$'
-  end
-  if not active_prefix then
-    active_prefix, active_model, active_suffix = stage_text:match '^(Generating response with )(.+)( %(.-%))$'
-  end
-  if not active_prefix then
-    active_prefix, active_model, active_suffix = stage_text:match '^(Thinking with )(.+)( %(.-%))$'
-  end
-  if not active_prefix then
-    active_prefix, active_model = stage_text:match '^(Generating response with )(.+)$'
-  end
-  if not active_prefix then
-    active_prefix, active_model = stage_text:match '^(Thinking with )(.+)$'
+    active_prefix, active_model = stage_text:match '^(.- with )(.+)$'
   end
 
   if active_prefix and active_model then
@@ -102,7 +77,6 @@ function M.insert()
   local spinner = spinner_ui.start(bufnr)
   local done = false
   local aborted = false
-  local http_jobs = {}
   local last_status_line = nil
   local context = {}
 
@@ -113,15 +87,6 @@ function M.insert()
     last_status_line = set_stage_status(spinner, text, context.diff_meta, last_status_line)
   end
 
-  local function abort_http_jobs()
-    for _, job in ipairs(http_jobs) do
-      if job and job.shutdown and not job.is_shutdown then
-        pcall(job.shutdown, job, 0, 15)
-      end
-    end
-    http_jobs = {}
-  end
-
   local request_context = {
     status = status,
     on_context = function(collected)
@@ -130,14 +95,9 @@ function M.insert()
     is_cancelled = function()
       return done or aborted
     end,
-    register_http_job = function(job)
-      if job then
-        table.insert(http_jobs, job)
-      end
-    end,
-    on_request_start = function()
+    on_reset = function()
       if not done and not aborted then
-        spinner_ui.start_stream_section(spinner)
+        spinner_ui.reset_stream(spinner)
       end
     end,
     on_chunk = function(chunk)
@@ -154,7 +114,6 @@ function M.insert()
     status(message and 'Inserting message' or 'Generation failed')
     done = true
     local insert_row = spinner_ui.stop(bufnr, spinner)
-    http_jobs = {}
     state.in_flight_buffers[bufnr] = nil
 
     if aborted or not message then
@@ -177,7 +136,9 @@ function M.insert()
     end
     done = true
     aborted = true
-    abort_http_jobs()
+    if request_context.handle then
+      request_context.handle:cancel()
+    end
     spinner_ui.stop(bufnr, spinner)
     state.in_flight_buffers[bufnr] = nil
     logger.info(string.format('Aborted AI commit message generation for buffer %d (%s)', bufnr, reason or 'unknown'))

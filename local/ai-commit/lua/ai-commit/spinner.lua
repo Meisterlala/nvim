@@ -239,13 +239,9 @@ function M.append_stream(spinner, text)
 end
 
 ---@param spinner table|nil
-function M.start_stream_section(spinner)
-  if not spinner or #spinner.stream_preview == 0 then
-    return
-  end
-
-  if spinner.stream_preview[#spinner.stream_preview] ~= '' then
-    table.insert(spinner.stream_preview, '')
+function M.reset_stream(spinner)
+  if spinner then
+    spinner.stream_preview = {}
   end
 end
 

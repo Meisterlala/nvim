@@ -19,19 +19,38 @@ local checks = require 'ai-commit.heuristics'
 local prompt = require 'ai-commit.prompts'
 local pipeline = require 'ai-commit.pipeline'
 local sessions = require 'ai-commit.session_context'
-local fake = {
-  get_source_selection = function()
-    return { provider = 'test', model = 'model', label = 'test' }
-  end,
-  register_source = function() end,
-  get_selected_model = function()
-    return 'model'
-  end,
-  get_provider_config = function()
-    return { context_size = 8192 }
-  end,
-}
-package.loaded['ai-provider'] = fake
+vim.opt.rtp:append(root .. '/local/ai-provider')
+local fake = {}
+local function setup_provider(timeout)
+  require('ai-provider').setup {
+    data_dir = repo .. '/.git/ai-test',
+    legacy = repo .. '/.git/none',
+    cache = { persist = false },
+    defaults = { targets = { { provider = 'test', model = 'model' } } },
+    routing = { timeout = timeout, recovery = false },
+    providers = {
+      test = {
+        adapter = function()
+          return {
+            discover = function(_, done)
+              done { model = { model = 'model', limits = { context = 8192 } } }
+            end,
+            execute = function(ctx, done)
+              fake.chat(nil, {
+                prompt = ctx.prompt,
+                callback = done,
+                is_cancelled = function()
+                  return ctx.cancelled
+                end,
+              })
+            end,
+          }
+        end,
+      },
+    },
+  }
+end
+setup_provider(30000)
 require('ai-commit').setup { context = { pi = false, claude = false, opencode = false }, log_level = 'debug' }
 local function generate(chat)
   local done, result, context
@@ -150,14 +169,14 @@ local function test()
     req.callback(nil)
   end)
   assert(offline == fallback)
-  config.values.timeout_ms = 10
+  setup_provider(10)
   local late
   local timed_out = generate(function(_, req)
     late = req
   end)
   assert(timed_out == fallback and late.is_cancelled())
   late.callback 'fix: stale response'
-  config.values.timeout_ms = 30000
+  setup_provider(30000)
   local kept = generate(function(_, req)
     req.callback('fix: reject expired sessions\n\n' .. string.rep('Unnecessary details.\n', 12))
   end)

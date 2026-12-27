@@ -1,8 +1,8 @@
 local M = {}
 
-M.summary_source_id = 'ai-commit-summarize'
-M.message_source_id = 'ai-commit-message'
-M.refine_source_id = 'ai-commit-refine'
+M.summary_source_id = 'ai-commit.summary'
+M.message_source_id = 'ai-commit.message'
+M.refine_source_id = 'ai-commit.refine'
 
 M.values = {
   context = {
@@ -13,7 +13,6 @@ M.values = {
     staged_changes = true,
   },
   max_tokens = 2048,
-  timeout_ms = 30000,
   instructions = '',
   max_blob_bytes = 512 * 1024,
   max_snapshot_bytes = 8 * 1024 * 1024,

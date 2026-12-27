@@ -1,0 +1,186 @@
+*ai-provider.txt*        AI Provider — model catalog and ordered fallback
+
+Open with :AIProvider or :AIProvider toggle. Click the page tabs or press 1–5.
+Click a row for its Enter action. Tabs keep fixed natural widths; the active tab only changes
+highlight. Press ? to open the in-dashboard Help page, scrolled to the chapter
+for the current page; the Help tab is shown only while you are on it. Press ?,
+Esc or q to return. Hints appear at the top of the dashboard; your normal editor
+statusline is never changed. Mouse input requires :set mouse=a.
+
+COMMANDS                                                       *:AIProvider*
+
+:AIProvider [overview|models|consumers|providers|activity]
+:AIProvider toggle              Open or close the dashboard.
+:AIProvider float [page]        Centered floating window.
+:AIProvider split [page]        Full-width bottom half (configured default).
+:AIProvider tab [page]          Dedicated tab.
+:AIProvider consumer {id}       Focus a consumer, or use "default".
+:AIProvider refresh [provider]  Refresh catalogs asynchronously.
+:AIProvider check               Open provider status and refresh all.
+:AIProvider auth copilot        Request a new API token using existing GitHub
+                                Copilot sign-in. Does not launch a login flow.
+:AIProvider reset-health [id]   Clear provider cooldowns (all if omitted).
+:checkhealth ai-provider        Check curl and last known catalog status.
+
+Global hotkeys are user configuration and live in lua/plugins/ai-provider.lua.
+Map your own keys to the commands above; plugin code does not define global
+keys.
+
+DASHBOARD KEYS                                         *ai-provider-keys*
+
+1-5 switch pages. <Tab> or za expands/collapses the section or row under the
+cursor. <CR> runs the row's primary action. q closes the dashboard; Esc
+cancels an operation, clears active model filters, or returns to Overview.
+u and CTRL-R undo and redo preference changes. r refreshes providers. ? opens
+this Help page at the chapter for the current page.
+
+On Consumers: Enter expands/collapses a consumer or accepts an assignment;
+a adds, c changes, d removes, K/J reorder targets, e toggles execution
+settings, h clears a setting override, y copies the target list, p pastes a
+copied list or a model copied from Models, and D resets to global defaults.
+
+On Models: Enter or i inspects details (and selects during assignment);
+a starts assignment, y copies the selected provider/model target for pasting
+in Consumers, f opens structured filters, s cycles sort order, and r refreshes.
+
+On Providers: Enter browses models, r checks, A refreshes authentication, and
+R clears cooldowns. On Activity: Enter expands request attempts.
+
+Status marks: × unavailable/unsupported, ◷ cooling down, ◆ loaded,
+● verified, ○ untested. +N means additional fallbacks; ↳ marks retries or
+fallback attempts.
+
+CONSUMERS & ROUTING                                    *ai-provider-routing*
+
+Page 3 has two sections. Overrides lists consumers with their own target list;
+Global Default lists the consumers that use it (marked "used by:") and the
+default target list itself. Inherited consumers show a static ▸ marker;
+Enter copies Global default into a new override and moves it to Overrides. Then press c on a target to change it,
+press a to append a fallback, and select a model with Enter. Repeat for more
+fallbacks. K/J reorder, d removes, i inspects the model. Use y on a model on
+page 2 and p in Consumers to paste it: on a heading it appends, on a target it
+inserts before that target. Use y on a consumer and p on another to copy a
+list, not link it. D resets to inheritance. Undo with u and redo with CTRL-R.
+Changes save immediately.
+
+Example: choose a metered Copilot model first, a Copilot model marked free
+second and a local model last. Pricing reflects provider metadata, not your
+remaining entitlement. Unknown does not mean free. The first successful
+response wins. Only explicit Auto targets delegate model choice. No probes
+send generation requests. A fallback can incur another charge even if the
+previous model only delivered partial output.
+
+A consumer without an assignment inherits Global default. Editing it makes an
+independent copy. Explicit lists do not append the global list. Removing the
+last target or pressing D restores inheritance. Only add providers you trust
+with this consumer's prompt. Local adapters can point to remote hosts; check
+endpoints.
+
+Press e to show settings, Enter to toggle or set a number, h to clear a field.
+Timeout, first response and idle times are milliseconds. The overall timeout
+includes discovery, authentication and retries. The router reserves time for
+later choices. Recovery remembers failures in memory, respects Retry-After
+and lets one request probe after cooldown. Billing quota, model and endpoint
+failures have separate scopes.
+
+MODELS                                                 *ai-provider-models*
+
+On page 2, Enter expands details; i also works during assignment. Enter on a
+usage line jumps to that consumer. a on a model starts reverse assignment:
+Enter on a consumer heading to append, or on a target to insert before it.
+y copies the selected model for pasting with p in Consumers.
+Use f to open the structured Filter page, s to cycle sort modes, r to refresh.
+The Filter page offers selectable Provider, Billing, Availability, Capabilities
+(stream, reasoning, vision, tools) and Minimum context options; Enter selects
+or toggles a row, c clears all filters, and Esc or f returns to Models. Filters
+combine across groups. Context is the effective known window; "in" means only
+an input limit is known. A dash means unknown. Ollama presets are different
+configurations of the same installed model. Reported runtime context may
+change on reload. Unknown capabilities are not verified support.
+
+PROVIDERS                                            *ai-provider-providers*
+
+Enter on a provider row browses its models. <Tab> or za expands provider
+details. r refreshes provider status and catalog metadata, A refreshes Copilot
+authentication using existing GitHub sign-in without launching a login flow,
+and R clears remembered provider cooldowns. Status marks show available,
+cooling, loaded, verified or untested state. :checkhealth ai-provider checks
+curl and last known catalog status. Refresh never intentionally loads a model.
+
+ACTIVITY                                             *ai-provider-activity*
+
+Page 5 shows the last 100 requests in memory. Enter expands a request to inspect
+attempt order, provider/model, timings, token usage, retries, fallbacks and
+errors. No prompt or completion text is stored in history. Use
+:AIProvider reset-health [provider] to clear provider cooldowns.
+
+CONFIGURATION                                          *ai-provider-config*
+>
+    local ai = require('ai-provider')
+    ai.setup {
+      providers = {
+        copilot = { timeout = 30000 },
+        ollama = { context_size = 8192, keep_alive = '1h',
+          presets = { ['example:latest'] = {
+            fast = { context_size = 32768, think = false },
+          } },
+        },
+        ['llama-cpp'] = { endpoint = 'http://127.0.0.1:8080',
+          overrides = { example = { limits = { context = 32768 } } } },
+      },
+      defaults = { targets = {
+        { provider = 'ollama', model = 'example:latest', preset = 'fast' },
+      } },
+      consumers = { ['example.task'] = { group = 'Example', name = 'Task' } },
+      routing = { timeout = 180000, connect = 3000, reserve = 10000,
+        max_cooldown = 300000, recovery = true, fallback = true, stream = true },
+      cache = { persist = true, models = 300, capabilities = 86400, loaded = 5 },
+      ui = { layout = 'split', default_page = 'overview' },
+    }
+<
+Layouts: tab, split, float. Cache lifetimes use seconds. Use LLAMA_CPP_ENDPOINT
+and LLAMA_CPP_API_KEY for llama.cpp. Ollama uses the configured endpoint,
+vim.g.ollama_endpoint or OLLAMA_HOST. Requires curl and Neovim with vim.system.
+
+AI Commit's trigger key is configured in lua/plugins/ai-commit.lua and calls
+:AICommit; it is not hardcoded in the plugin code.
+
+Preferences: stdpath('data')/ai-provider/preferences.json. On first load the
+legacy ai-provider-preferences.json is imported and left intact. No additional
+fallbacks are inferred. If another instance edits preferences, restart before
+writing from the older instance. Malformed files are not overwritten: restore
+a backup or move the file aside and restart. Disposable model metadata lives
+under stdpath('cache')/ai-provider/. Refresh never loads a model intentionally.
+
+LUA API                                                   *ai-provider-api*
+>
+    local ai = require('ai-provider')
+    ai.register('example.task', { group = 'Example', name = 'Task' })
+    local handle = ai.request {
+      consumer = 'example.task', max_output_tokens = 512,
+      prepare = function(budget)
+        -- Rebuild from the same snapshot for each candidate.
+        local prompt = build_prompt(budget.input_bytes)
+        if prompt then return { prompt = prompt } end
+      end,
+      on_complete = function(result)
+        if result.ok then use_text(result.text) else report(result.error.kind) end
+      end,
+    }
+    -- handle:cancel()
+<
+Use prompt instead of prepare for a fixed string. Returning nil from prepare
+skips that candidate. Byte limits are conservative estimates, not tokenization.
+Optional on_stream receives {type='reset'} before an attempt and {type='delta',
+text=...} for provisional chunks. Always use result.text as the authoritative
+answer. Cancellation completes once with error.kind='cancelled'. The consumer
+owns semantic validation and user-visible changes, not transport retries.
+
+ai.open({consumer=id}), ai.catalog(), ai.consumers(), ai.health(), ai.refresh()
+are also available. Catalog reads are local snapshots. To add an adapter, set
+providers[id].adapter to a factory taking provider options and returning
+an object with discover(ctx, done) and execute(ctx, done). Discovery returns a
+map keyed by model ID. Execution completes with done(text, error, metadata).
+Use ctx.progress(phase, delta) for incremental output and respect ctx.cancelled.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

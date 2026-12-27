@@ -25,7 +25,7 @@ function M.collect(ctx, run, await, status)
     filter.classify(file)
   end
   log().info(('Collected %d staged files'):format(#ctx.files))
-  git.metadata(run, ctx, opts.context.recent_commits)
+  git.metadata(await, ctx, opts.context.recent_commits)
   ctx.instructions = type(opts.instructions) == 'table' and (opts.instructions[ctx.repository] or '') or opts.instructions
   if not opts.context.staged_changes then
     analysis.analyze(ctx)

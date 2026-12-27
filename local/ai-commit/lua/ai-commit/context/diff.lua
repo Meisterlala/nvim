@@ -84,15 +84,13 @@ function M.process(file, blobs)
     return
   end
   local patch = vim.text.diff(old, new, { algorithm = 'histogram', ctxlen = 3, result_type = 'unified' })
-  if old:gsub('%s+', '') == new:gsub('%s+', '') then
-    file.note = 'whitespace changes only'
-  end
+  local removed, added = {}, {}
   local hunk, plus, minus
   for line in patch:gmatch '[^\n]+' do
     local left, right = line:match '^@@ %-(%d+)[,%d]* %+(%d+)'
     if left then
       minus, plus = tonumber(left), tonumber(right)
-      hunk = { header = line, lines = {}, changes = {}, symbols = {} }
+      hunk = { header = line, lines = {}, changes = {}, symbols = {}, rows = {} }
       file.hunks[#file.hunks + 1] = hunk
     elseif hunk then
       local sign = line:sub(1, 1)
@@ -109,8 +107,16 @@ function M.process(file, blobs)
       hunk.lines[#hunk.lines + 1] = line
       if sign == '+' or sign == '-' then
         hunk.changes[#hunk.changes + 1] = line
+        local side = sign == '+' and added or removed
+        side[#side + 1] = line:sub(2)
+        if file.category == 'source' and #hunk.changes <= 2000 then
+          hunk.rows[#hunk.changes] = sign == '+' and plus - 1 or minus - 1
+        end
       end
     end
+  end
+  if #removed > 0 and #added > 0 and table.concat(removed):gsub('%s+', '') == table.concat(added):gsub('%s+', '') then
+    file.note = 'whitespace changes only'
   end
   if file.category == 'docs' or file.path:match '%.txt$' then
     -- Preserve the enclosing heading or paragraph even when it begins
@@ -142,9 +148,13 @@ function M.process(file, blobs)
     end
   end
   for _, item in ipairs(file.hunks) do
-    item.full = filter.clean(table.concat(item.lines, '\n'))
     item.compact = filter.clean(table.concat(item.changes, '\n'))
-    item.lines, item.changes = nil, nil
+    if #item.lines ~= #item.changes and #item.compact < 4000 then
+      item.full = filter.clean(table.concat(item.lines, '\n'))
+    else
+      item.full = item.compact
+    end
+    item.lines, item.changes, item.rows = nil, nil, nil
   end
 end
 

@@ -99,10 +99,16 @@ function M.rank(ctx, candidates)
       table.sort(selected, function(a, b)
         return a.index < b.index
       end)
+      local refs = {}
       local transcript = vim.tbl_map(function(turn)
+        if turn.text:match '^User: ' then
+          for ref in turn.text:gmatch '#%d+' do
+            refs[ref] = true
+          end
+        end
         return filter.clean(turn.text)
       end, selected)
-      best = { score = score, updated_at = session.updated_at, transcript = table.concat(transcript, '\n'), label = session.label }
+      best = { score = score, updated_at = session.updated_at, transcript = table.concat(transcript, '\n'), label = session.label, refs = refs }
     end
   end
   return best

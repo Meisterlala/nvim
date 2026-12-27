@@ -10,19 +10,14 @@ local M = {}
 
 local function summarize(ctx, await, request)
   local session = sessions.collect(ctx, await)
-  if not session then
+  if not session or session.transcript == '' then
     return
   end
-  local target = providers.resolve(config.summary_source_id)
-  if not target then
-    return
-  end
-  local prompt = prompts.summary(ctx, session, providers.budget(target, await, request))
-  if not prompt then
-    return
-  end
-  local summary = providers.complete(target, prompt, session.label .. ': Summarizing session', await, request)
-  if summary and #summary <= 2400 and not summary:match '^NONE' then
+  ctx.user_refs = session.refs
+  local summary = providers.complete(config.summary_source_id, function(bytes)
+    return prompts.summary(ctx, session, bytes)
+  end, session.label .. ': Summarizing session', await, request)
+  if summary and #summary <= 1200 and not summary:match '^NONE' then
     ctx.intent = summary
   end
 end
@@ -30,20 +25,16 @@ end
 local function generate(ctx, await, request)
   local opts = config.values.refinement
   local attempts = opts.enabled and opts.max_iterations or 0
-  local draft, failures
+  local draft, failures, backup
+  local seen = {}
   for iteration = 0, attempts do
     local source = iteration == 0 and config.message_source_id or config.refine_source_id
-    local target = providers.resolve(source)
-    if not target then
-      break
-    end
-    local prompt, reduced = prompts.commit(ctx, providers.budget(target, await, request), draft, failures)
-    if not prompt then
-      break
-    end
-    ctx.diff_meta = { truncated = reduced }
     local action = iteration == 0 and 'Generating commit message' or iteration .. '. Refinement'
-    local response = providers.complete(target, prompt, action, await, request)
+    local response = providers.complete(source, function(bytes)
+      local prompt, reduced = prompts.commit(ctx, bytes, draft, failures)
+      ctx.diff_meta = { truncated = reduced }
+      return prompt
+    end, action, await, request)
     if not response or #response > 4096 then
       break
     end
@@ -53,21 +44,23 @@ local function generate(ctx, await, request)
     if validation.valid then
       return normalized
     end
-    -- Keep a good subject instead of asking the model to rewrite a verbose
-    -- body. Never silently discard breaking-change information or trailers.
+    -- Give the model a chance to condense meaningful context before falling
+    -- back to a bare subject. A migration or trailer must survive refinement.
     local subject = normalized:match '^([^\n]+)\n'
     local protected = normalized:match '\nBREAKING[ %-]CHANGE:' or normalized:match '\n[%w%-]+ #' or normalized:match '\n[%w%-]+: %S'
     if subject and not subject:match '!:' and not subject:match '^revert' and not protected and checks.validate(subject, ctx).valid then
-      log().info 'Kept valid subject without invalid body'
-      return subject
+      backup = subject
     end
     failures = validation.failures
     log().warn('Rejected draft: ' .. table.concat(failures, '; '))
-    if draft == normalized then
+    if seen[normalized] then
+      log().debug 'Stopping refinement: repeated rejected draft'
       break
     end
+    seen[normalized] = true
     draft = normalized
   end
+  return backup
 end
 
 -- Each asynchronous boundary resumes at most once, even for synchronous
@@ -76,6 +69,7 @@ function M.run(request, finish)
   local logger = log()
   local cwd = vim.fn.getcwd()
   local ctx = { cwd = cwd }
+  local began = vim.uv.hrtime()
   local function report(stage, err)
     -- Keep source locations, never log error bodies that may include model input.
     local location = tostring(err):match '([^/\n]+%.lua:%d+):' or 'unknown location'
@@ -101,16 +95,19 @@ function M.run(request, finish)
         local ok, err = coroutine.resume(thread, value)
         if not ok then
           report('Pipeline after ' .. label, err)
-          finish(context.fallback(ctx))
+          -- Cannot safely insert a fallback after losing the snapshot check.
+          finish(nil)
         end
       end)
     end
-    timer = vim.defer_fn(function()
-      if not settled and not request.is_cancelled() then
-        logger.warn('Timed out: ' .. label)
-      end
-      done(nil)
-    end, timeout)
+    -- The provider owns its entire fallback deadline and cancellation.
+    timer = timeout
+      and vim.defer_fn(function()
+        if not settled and not request.is_cancelled() then
+          logger.warn('Timed out: ' .. label)
+        end
+        done(nil)
+      end, timeout)
     local ok, err = pcall(start, done)
     if not ok then
       report('Starting ' .. label, err)
@@ -130,9 +127,11 @@ function M.run(request, finish)
   end
   coroutine.wrap(function()
     if not context.collect(ctx, run, await, request.status) then
-      finish(ctx.excluded and ctx.excluded > 0 and 'chore: update excluded files' or nil)
+      local excluded = ctx.excluded and ctx.excluded > 0 and git.snapshot(run) == ctx.snapshot
+      finish(excluded and 'chore: update excluded files' or nil)
       return
     end
+    logger.debug(('Staged analysis: %.1fms'):format((vim.uv.hrtime() - began) / 1e6))
     if request.on_context then
       request.on_context(ctx)
     end
@@ -149,6 +148,7 @@ function M.run(request, finish)
     end
     if not ok or not message then
       logger.warn 'Using local Conventional Commit fallback'
+      ctx.fallback = true
       message = context.fallback(ctx)
     end
     if git.snapshot(run) ~= ctx.snapshot then
@@ -156,6 +156,7 @@ function M.run(request, finish)
       finish(nil)
       return
     end
+    logger.info(('Generation complete: %.1fms requests=%d'):format((vim.uv.hrtime() - began) / 1e6, request.calls or 0))
     finish(message)
   end)()
 end

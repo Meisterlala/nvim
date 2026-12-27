@@ -55,32 +55,25 @@ vim.opt.runtimepath:append(vim.fn.stdpath 'config' .. '/local/ai-commit')
 if not real_provider then
   package.loaded['ai-provider'] = {
     setup = function() end,
-    register_source = function() end,
-    get_source_selection = function()
-      return { provider = 'fake', model = 'fake-model', label = 'fake-model' }
-    end,
-    get_default_provider = function()
-      return 'fake'
-    end,
-    get_selected_model = function()
-      return 'fake-model'
-    end,
-    get_provider_config = function()
-      return { context_size = 32768 }
-    end,
-    check = function(_, callback)
+    register = function() end,
+    request = function(opts)
+      local cancelled = false
+      local prompt = opts.prepare { input_bytes = 32000 }
       vim.schedule(function()
-        callback(true)
-      end)
-    end,
-    chat = function(_, opts)
-      vim.schedule(function()
-        if opts.source_id == 'ai-commit-summarize' then
-          opts.callback('Smoke summary: recent assistant context was loaded and summarized for commit generation.', { used_model = 'fake-model' })
-        else
-          opts.callback('test: generate smoke commit', { used_model = 'fake-model' })
+        if cancelled then
+          return
         end
+        if not prompt then
+          return opts.on_complete { ok = false, error = { kind = 'context' } }
+        end
+        local summary = opts.consumer == 'ai-commit.summary'
+        opts.on_complete { ok = true, text = summary and 'Smoke summary: recent assistant context.' or 'test: generate smoke commit' }
       end)
+      return {
+        cancel = function()
+          cancelled = true
+        end,
+      }
     end,
   }
 end
