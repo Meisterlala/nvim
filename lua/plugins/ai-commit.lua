@@ -5,6 +5,8 @@ return {
   ft = 'gitcommit',
   cmd = { 'AICommit', 'AICommitModel', 'AICommitSummaryModel', 'AICommitRefinementModel' },
   keys = {
+    -- Don't fall back to opening Neogit if the prefix times out in the editor.
+    { '<leader>g', '<nop>', ft = 'gitcommit' },
     { '<leader>ga', '<cmd>AICommit<cr>', ft = 'gitcommit', desc = '[G]it [A]I generate or revise commit message' },
   },
   dependencies = { 'nvim-lua/plenary.nvim', 'ai-provider' },

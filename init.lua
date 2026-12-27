@@ -226,16 +226,8 @@ end
 -- [[ Basic Autocommands ]]
 -- See :help lua-guide-autocommands for details on autocommand usage.
 
--- Jump to previous tab when closing a tab
-vim.api.nvim_create_autocmd('TabClosed', {
-  callback = function()
-    -- always move back one tab when a tab closes
-    local prev = vim.fn.tabpagenr() - 1
-    if prev >= 1 then
-      vim.cmd('tabnext ' .. prev)
-    end
-  end,
-})
+-- Let Neovim select the tab to the left without an extra jump after TabClosed.
+vim.opt.tabclose = 'left'
 
 -- Highlight yanked (copied) text briefly for visual feedback
 vim.api.nvim_create_autocmd('TextYankPost', {

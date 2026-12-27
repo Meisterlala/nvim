@@ -1,3 +1,29 @@
+local function close_clean_status()
+  local status = require('neogit.buffers.status').instance()
+  local buffer = status and status.buffer
+  if not buffer or buffer.kind ~= 'tab' or not buffer:is_focused() or #vim.api.nvim_list_tabpages() == 1 then
+    return
+  end
+
+  -- A clean index can still be an intermediate step in a Git operation.
+  local git_dir = require('neogit.lib.git').repo.worktree_git_dir
+  for _, marker in ipairs { 'rebase-merge', 'rebase-apply', 'sequencer', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START' } do
+    if vim.uv.fs_stat(vim.fs.joinpath(git_dir, marker)) then
+      return
+    end
+  end
+
+  vim.system(
+    { 'git', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal' },
+    { cwd = status.root },
+    vim.schedule_wrap(function(result)
+      if result.code == 0 and result.stdout == '' and status.buffer == buffer and buffer:is_focused() then
+        status:close()
+      end
+    end)
+  )
+end
+
 --- @type LazySpec | LazySpec[]
 return {
   {
@@ -9,6 +35,7 @@ return {
       'nvim-telescope/telescope.nvim', -- optional
     },
     config = function()
+      vim.api.nvim_create_autocmd('User', { pattern = 'NeogitCommitComplete', callback = close_clean_status })
       vim.api.nvim_create_autocmd('User', {
         pattern = { 'NeogitCommitComplete', 'NeogitPushComplete', 'NeogitPullComplete', 'NeogitFetchComplete' },
         callback = function()
@@ -26,10 +53,8 @@ return {
         disable_hint = false,
         -- Offer to force push when branches diverge
         prompt_force_push = true,
-        -- Changes what mode the Commit Editor starts in. `true` will leave nvim in normal mode, `false` will change nvim to
-        -- insert mode, and `"auto"` will change nvim to insert mode IF the commit message is empty, otherwise leaving it in
-        -- normal mode.
-        disable_insert_on_commit = 'auto',
+        -- Start in normal mode so <leader>ga works immediately, even for an empty message.
+        disable_insert_on_commit = true,
         -- When enabled, will watch the `.git/` directory for changes and refresh the status buffer in response to filesystem
         filewatcher = {
           interval = 1000,
