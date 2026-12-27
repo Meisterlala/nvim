@@ -81,7 +81,7 @@ local function candidates(ctx)
       strongest.coverage = true
     end
   end
-  add(810, 'Style hint', ctx.style)
+  add(790, 'Recent titles (style only: vocabulary, scopes, detail; never copy content or breaking markers; the specification takes precedence)', ctx.style)
   add(700, 'Repository / branch', (ctx.repository or '') .. ' / ' .. (ctx.branch or ''))
   table.sort(items, function(a, b)
     if a.priority ~= b.priority then

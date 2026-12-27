@@ -6,7 +6,7 @@ local log = require('ai-commit.log').get
 local analysis = require 'ai-commit.context.analysis'
 local M = { fallback = analysis.fallback }
 
-function M.collect(ctx, run, await, status)
+function M.collect(ctx, run, await, status, cached)
   local opts = config.values
   status 'Reading staged snapshot'
   ctx.snapshot = git.snapshot(run)
@@ -21,6 +21,19 @@ function M.collect(ctx, run, await, status)
   if #ctx.files == 0 then
     return false
   end
+  -- Always recheck the index and attributes, including local attribute overrides.
+  if cached and cached.cwd == ctx.cwd and cached.snapshot == ctx.snapshot and #cached.files == #ctx.files then
+    local same = true
+    for i, file in ipairs(ctx.files) do
+      if file.path ~= cached.files[i].path then
+        same = false
+        break
+      end
+    end
+    if same then
+      return cached
+    end
+  end
   for _, file in ipairs(ctx.files) do
     filter.classify(file)
   end
@@ -29,7 +42,7 @@ function M.collect(ctx, run, await, status)
   ctx.instructions = type(opts.instructions) == 'table' and (opts.instructions[ctx.repository] or '') or opts.instructions
   if not opts.context.staged_changes then
     analysis.analyze(ctx)
-    return true
+    return ctx
   end
   status 'Analyzing staged changes'
   local blobs = git.blobs(run, ctx.files, opts)
@@ -51,7 +64,7 @@ function M.collect(ctx, run, await, status)
     end
   end
   analysis.analyze(ctx)
-  return true
+  return ctx
 end
 
 return M

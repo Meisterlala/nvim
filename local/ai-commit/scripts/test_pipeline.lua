@@ -102,7 +102,7 @@ local function test()
   local prompts = {}
   local msg, ctx = generate(function(_, req)
     prompts[#prompts + 1] = req.prompt
-    req.callback(#prompts == 1 and 'misc: update stuff' or '```text\nFix(auth): Reject expired sessions.\n```')
+    req.callback(#prompts == 1 and 'misc: update stuff' or '```text\nFix(auth): reject expired sessions.\n```')
     req.callback 'chore: ignore duplicate response'
   end)
   assert(msg == 'fix(auth): reject expired sessions', tostring(msg))
@@ -110,14 +110,15 @@ local function test()
   local rules = require 'ai-commit.rules'
   for _, text in ipairs(prompts) do
     assert(text:find(rules.commit_header, 1, true) == 1)
-    assert(text:find('FORBIDDEN for 75% of commits', 1, true))
+    assert(text:find('SPECIFICATION (condensed)', 1, true))
     assert(not text:find 'DO_NOT_SEND', 'leaked unstaged/sensitive/generated data')
     for _, expected in ipairs { 'session.expired', 'new\\tname.txt', 'old.txt', 'removed.txt', 'example: absent -> 1.0', 'binary', 'const ok' } do
       assert(text:find(expected, 1, true), expected .. ' missing')
     end
   end
-  assert(not prompts[1]:find('accept sessions', 1, true), 'old subject leaked into prompt')
-  assert(prompts[1]:find('auth', 1, true))
+  assert(ctx.style == '- feat(auth): accept sessions', 'expected a single deduplicated example')
+  assert(prompts[1]:find(ctx.style, 1, true))
+  assert(checks.normalize 'Fix: HTTP requests time out.' == 'fix: HTTP requests time out')
   assert(not checks.validate('feat(auth): accept sessions', ctx).valid)
   assert(not checks.validate('fix(auth): reject expired sessions\n\nRefs #999', ctx).valid)
   if vim.treesitter.language.add 'lua' then
@@ -246,6 +247,79 @@ local function test()
   end
   buffer_test(true)
   buffer_test(false)
+  local buf = vim.api.nvim_get_current_buf()
+  local tail = { '', '# private comment', '# ------------------------ >8 ------------------------', 'diff --git a/private b/private', '+private patch' }
+  local function contents()
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  end
+  local function wait_for_result()
+    assert(vim.wait(5000, function()
+      return not state.in_flight_buffers[buf]
+    end))
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, tail)
+  require('ai-commit').insert()
+  wait_for_result()
+  local original = contents()
+  assert(original[1] == 'docs: describe authentication' and vim.deep_equal(vim.list_slice(original, 2), tail))
+  local answer, calls = nil, 0
+  local input = vim.ui.input
+  vim.ui.input = function(_, callback)
+    callback(answer)
+  end
+  fake.chat = function(_, req)
+    calls = calls + 1
+    sent = req.prompt
+    req.callback 'docs: explain login\n\nExplain when sessions expire.'
+  end
+  vim.cmd 'AICommit'
+  assert(calls == 0 and vim.deep_equal(contents(), original), 'cancel changed draft')
+  answer = 'focus on login'
+  vim.cmd 'AICommit'
+  wait_for_result()
+  assert(sent:find(answer, 1, true) and sent:find(original[1], 1, true) and not sent:find('private', 1, true))
+  assert(vim.deep_equal(vim.list_slice(contents(), 4), tail))
+  local revised = contents()
+  answer = ''
+  fake.chat = function(_, req)
+    sent = req.prompt
+    req.callback(nil)
+  end
+  vim.cmd 'AICommit'
+  wait_for_result()
+  assert(sent:find('focus on login', 1, true) and sent:find('Explain when sessions expire.', 1, true))
+  assert(vim.deep_equal(contents(), revised), 'fallback replaced existing draft')
+  save('README.md', { 'different content' })
+  git('add', 'README.md')
+  fake.chat = function(_, req)
+    sent = req.prompt
+    req.callback 'docs: revise login guide'
+  end
+  vim.cmd 'AICommit'
+  wait_for_result()
+  assert(not sent:find('focus on login', 1, true) and sent:find('different content', 1, true))
+  assert(contents()[1] == 'docs: revise login guide' and vim.deep_equal(vim.list_slice(contents(), 2), tail))
+  local slow
+  fake.chat = function(_, req)
+    slow = req
+  end
+  vim.cmd 'AICommit'
+  assert(vim.wait(5000, function()
+    return slow ~= nil
+  end))
+  answer = 'emphasize login requirements'
+  fake.chat = function(_, req)
+    sent = req.prompt
+    req.callback 'docs: explain login requirements'
+  end
+  vim.cmd 'AICommit'
+  wait_for_result()
+  slow.callback 'docs: stale result'
+  assert(slow.is_cancelled() and sent:find(answer, 1, true))
+  assert(contents()[1] == 'docs: explain login requirements')
+  vim.cmd 'silent undo'
+  assert(contents()[1] == 'docs: revise login guide', 'undo did not restore previous draft')
+  vim.ui.input = input
   print 'ai-commit pipeline passed'
 end
 local ok, err = xpcall(test, debug.traceback)

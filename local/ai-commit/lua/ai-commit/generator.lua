@@ -7,16 +7,34 @@ local state = require 'ai-commit.state'
 
 local M = {}
 
----@param bufnr integer
----@return boolean
-local function buffer_has_content(bufnr)
-  local comment_char = git.comment_char()
-  for _, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
-    if not line:match('^' .. vim.pesc(comment_char)) and line:match '%S' then
-      return true
+local buffers = {}
+
+-- Only the message goes to the model. Git's verbose patch below the
+-- scissors marker may contain unfiltered, even unstaged, changes.
+local function message_region(bufnr)
+  local comment = git.comment_char()
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local first, last
+  for i, line in ipairs(lines) do
+    if vim.startswith(line, comment) then
+      if line:sub(#comment + 1):match '^%s*%-+ >8 %-+%s*$' then
+        break
+      end
+    elseif line:match '%S' then
+      first, last = first or i, i
     end
   end
-  return false
+  local region = { start = 0, stop = 0, comments = {} }
+  if first then
+    region.start, region.stop = first - 1, last
+    local text = {}
+    for i = first, last do
+      local target = vim.startswith(lines[i], comment) and region.comments or text
+      target[#target + 1] = lines[i]
+    end
+    region.previous = table.concat(text, '\n')
+  end
+  return region
 end
 
 ---@param spinner table
@@ -54,29 +72,13 @@ local function set_stage_status(spinner, stage_text, diff_meta, last_status_line
   return status_line
 end
 
-function M.insert()
+local function generate(bufnr, buffer, region, feedback)
   local logger = log()
-  if vim.bo.filetype ~= 'gitcommit' then
-    logger.debug 'Not a gitcommit buffer, skipping'
-    return
-  end
 
-  local bufnr = vim.api.nvim_get_current_buf()
-  logger.debug('Starting AI commit generation for buffer ' .. tostring(bufnr))
-  if buffer_has_content(bufnr) then
-    logger.debug('Skipping AI commit generation because buffer has content: ' .. tostring(bufnr))
-    return
-  end
-  if state.in_flight_buffers[bufnr] then
-    logger.debug('Skipping AI commit generation because generation is already in flight: ' .. tostring(bufnr))
-    return
-  end
-
-  local changedtick = vim.api.nvim_buf_get_changedtick(bufnr)
+  buffer.tick = vim.api.nvim_buf_get_changedtick(bufnr)
   state.in_flight_buffers[bufnr] = true
   local spinner = spinner_ui.start(bufnr)
   local done = false
-  local aborted = false
   local last_status_line = nil
   local context = {}
 
@@ -88,20 +90,23 @@ function M.insert()
   end
 
   local request_context = {
+    cache = buffer.cache,
+    previous = region.previous,
+    feedback = feedback,
     status = status,
     on_context = function(collected)
       context = collected
     end,
     is_cancelled = function()
-      return done or aborted
+      return done
     end,
     on_reset = function()
-      if not done and not aborted then
+      if not done then
         spinner_ui.reset_stream(spinner)
       end
     end,
     on_chunk = function(chunk)
-      if not done and not aborted then
+      if not done then
         spinner_ui.append_stream(spinner, chunk)
       end
     end,
@@ -113,17 +118,20 @@ function M.insert()
     end
     status(message and 'Inserting message' or 'Generation failed')
     done = true
-    local insert_row = spinner_ui.stop(bufnr, spinner)
+    spinner_ui.stop(bufnr, spinner)
+    buffer.abort = nil
     state.in_flight_buffers[bufnr] = nil
 
-    if aborted or not message then
+    if not message then
       return
     end
 
-    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].modifiable and vim.api.nvim_buf_get_changedtick(bufnr) == changedtick then
-      local line_count = vim.api.nvim_buf_line_count(bufnr)
-      insert_row = math.max(0, math.min(insert_row, line_count))
-      vim.api.nvim_buf_set_lines(bufnr, insert_row, insert_row, false, vim.split(message, '\n'))
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].modifiable and vim.api.nvim_buf_get_changedtick(bufnr) == buffer.tick then
+      local lines = vim.list_extend(vim.split(message, '\n'), region.comments)
+      -- Close the prior undo block even when a provider finishes synchronously.
+      vim.bo[bufnr].undolevels = vim.bo[bufnr].undolevels
+      vim.api.nvim_buf_set_lines(bufnr, region.start, region.stop, false, lines)
+      buffer.inserted_tick = vim.api.nvim_buf_get_changedtick(bufnr)
       logger.info 'Successfully inserted commit message'
     else
       logger.info 'Commit buffer changed while generating; preserving user edits'
@@ -135,7 +143,7 @@ function M.insert()
       return
     end
     done = true
-    aborted = true
+    buffer.abort = nil
     if request_context.handle then
       request_context.handle:cancel()
     end
@@ -144,15 +152,65 @@ function M.insert()
     logger.info(string.format('Aborted AI commit message generation for buffer %d (%s)', bufnr, reason or 'unknown'))
   end
 
-  vim.api.nvim_create_autocmd({ 'BufHidden', 'BufUnload', 'BufWipeout' }, {
-    buffer = bufnr,
-    once = true,
-    callback = function()
-      abort_generation 'buffer closed'
-    end,
-  })
-
+  buffer.abort = abort_generation
   pipeline.run(request_context, finalize)
+end
+
+function M.insert(manual)
+  local buf = vim.api.nvim_get_current_buf()
+  if vim.bo[buf].filetype ~= 'gitcommit' or not vim.bo[buf].modifiable then
+    return
+  end
+  local region = message_region(buf)
+  local buffer = buffers[buf]
+  if not buffer then
+    buffer = { cache = {} }
+    buffers[buf] = buffer
+    local group = vim.api.nvim_create_augroup('AICommitBuffer' .. buf, { clear = true })
+    vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'BufHidden', 'BufUnload', 'BufWipeout' }, {
+      buffer = buf,
+      group = group,
+      callback = function(event)
+        if buffer.abort and (not vim.startswith(event.event, 'TextChanged') or buffer.tick ~= vim.api.nvim_buf_get_changedtick(buf)) then
+          buffer.abort(event.event)
+        end
+        if event.event == 'BufUnload' or event.event == 'BufWipeout' then
+          buffers[buf] = nil
+          vim.api.nvim_del_augroup_by_id(group)
+        end
+      end,
+    })
+  end
+  if buffer.asking then
+    return
+  end
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  if not region.previous and not buffer.abort then
+    generate(buf, buffer, region)
+  elseif manual then
+    buffer.asking = true
+    local cwd = vim.fn.getcwd()
+    local active = buffer.abort
+    vim.ui.input({ prompt = 'Regenerate commit (optional instructions, Enter to retry): ' }, function(answer)
+      buffer.asking = false
+      if answer == nil or buffers[buf] ~= buffer or vim.api.nvim_get_current_buf() ~= buf or vim.fn.getcwd() ~= cwd then
+        return
+      end
+      -- The original request may have finished while the input was open.
+      -- Only accept its own insertion, never an intervening user edit.
+      local current = vim.api.nvim_buf_get_changedtick(buf)
+      if current ~= tick then
+        if not active or current ~= buffer.inserted_tick then
+          return
+        end
+        region = message_region(buf)
+      end
+      if buffer.abort then
+        buffer.abort 'regenerating'
+      end
+      generate(buf, buffer, region, vim.trim(answer))
+    end)
+  end
 end
 
 return M

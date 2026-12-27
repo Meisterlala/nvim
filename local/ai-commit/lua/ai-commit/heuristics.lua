@@ -209,6 +209,7 @@ function M.validate(message, ctx)
         end
       end
       collect(ctx.branch)
+      collect(ctx.feedback)
       for _, file in ipairs(ctx.files) do
         for _, hunk in ipairs(file.hunks or {}) do
           collect(hunk.compact)
@@ -251,9 +252,7 @@ function M.normalize(message)
   local subject = vim.trim(lines[1]):gsub('%.+$', ''):gsub('%s+', ' ')
   subject = subject:gsub('^`([^`]+)`$', '%1'):gsub('^%*%*([^*]+)%*%*$', '%1')
   subject = subject:gsub('^([%a][%w%-]*%b()!?)%s*:%s*', '%1: '):gsub('^([%a][%w%-]*!?)%s*:%s*', '%1: ')
-  subject = subject:gsub('^(%a+)', string.lower):gsub('^([^:]+: )(%u)', function(prefix, initial)
-    return prefix .. initial:lower()
-  end)
+  subject = subject:gsub('^(%a+)', string.lower)
   local normalized, paragraph = { subject }, {}
   local function flush()
     if #paragraph == 0 then

@@ -149,7 +149,13 @@ and LLAMA_CPP_API_KEY for llama.cpp. Ollama uses the configured endpoint,
 vim.g.ollama_endpoint or OLLAMA_HOST. Requires curl and Neovim with vim.system.
 
 AI Commit's trigger key is configured in lua/plugins/ai-commit.lua and calls
-:AICommit; it is not hardcoded in the plugin code.
+:AICommit. Empty gitcommit buffers generate automatically. With a draft or
+request in progress, <leader>ga prompts for revision instructions. Enter
+without text retries; Esc dismisses the prompt. Use u to undo a replacement.
+The model receives the current draft, instructions, and up to five recent
+commit titles for style (context.recent_commits). Git comments and verbose
+patches are not part of the draft. Instructions persist for the same staged
+snapshot in this buffer.
 
 Preferences: stdpath('data')/ai-provider/preferences.json. On first load the
 legacy ai-provider-preferences.json is imported and left intact. No additional

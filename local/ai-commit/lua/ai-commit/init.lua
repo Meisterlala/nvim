@@ -21,14 +21,20 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd('FileType', {
     pattern = 'gitcommit',
     group = vim.api.nvim_create_augroup('AICommitMessage', { clear = true }),
-    callback = function()
+    callback = function(event)
       logger.debug 'gitcommit FileType autocmd triggered'
-      vim.schedule(generator.insert)
+      vim.schedule(function()
+        if vim.api.nvim_get_current_buf() == event.buf then
+          generator.insert()
+        end
+      end)
     end,
   })
 
-  vim.api.nvim_create_user_command('AICommit', generator.insert, {
-    desc = 'Generate AI commit message',
+  vim.api.nvim_create_user_command('AICommit', function()
+    generator.insert(true)
+  end, {
+    desc = 'Generate or revise the commit message with optional instructions',
   })
 
   vim.api.nvim_create_user_command('AICommitModel', providers.select_model, {

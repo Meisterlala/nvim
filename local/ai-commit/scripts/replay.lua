@@ -102,7 +102,13 @@ local function replay(path, rev)
   local prompt = assert(prompts.commit(ctx, config.values.max_prompt_bytes))
   assert(#prompt <= config.values.max_prompt_bytes)
   local original = git(repo, 'show', '-s', '--format=%B', hash)
-  assert(not prompt:find(original:match '^[^\n]+', 1, true), 'target subject leaked into prompt')
+  -- A real title can occur in an earlier commit or in changed code. Verify
+  -- the source of every example against the parent, not a substring match.
+  assert(git(dir, 'rev-parse', 'HEAD') == parent, 'history must stop at the parent')
+  for title in (ctx.style or ''):gmatch '%- ([^\n]+)' do
+    local found = git(repo, 'log', '-1', '--no-merges', '--fixed-strings', '--grep=' .. title, '--format=%s', parent)
+    assert(found == title, 'style example not found in parent history: ' .. title)
+  end
   print(('%s %s files=%d omitted=%d hunks=%d symbols=%d bytes=%d calls=%d'):format(vim.fs.basename(repo), rev, #names, omitted, hunks, symbols, #prompt, calls))
   print('  original:\n    ' .. original:gsub('\n', '\n    '))
   print(('  result (%s):\n    %s'):format(ctx.fallback and 'local fallback' or used or 'offline', message:gsub('\n', '\n    ')))

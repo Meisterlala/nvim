@@ -5,7 +5,7 @@ return {
   ft = 'gitcommit',
   cmd = { 'AICommit', 'AICommitModel', 'AICommitSummaryModel', 'AICommitRefinementModel' },
   keys = {
-    { '<leader>ga', '<cmd>AICommit<cr>', ft = 'gitcommit', desc = '[G]it [A]I commit message' },
+    { '<leader>ga', '<cmd>AICommit<cr>', ft = 'gitcommit', desc = '[G]it [A]I generate or revise commit message' },
   },
   dependencies = { 'nvim-lua/plenary.nvim', 'ai-provider' },
   opts = {},

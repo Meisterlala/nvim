@@ -74,18 +74,21 @@ function M.metadata(await, ctx, history)
     jobs.recent = { 'log', '-40', '--no-merges', '--format=%ae%x09%s' }
   end
   ctx.history = {}
-  local scopes, seen = {}, {}
-  local personal, repo = { count = 0, scoped = 0 }, { count = 0, scoped = 0 }
-  local args = { '--literal-pathspecs', 'log', '-12', '--no-merges', '--format=%s', '--' }
+  local personal, repo, related = {}, {}, {}
+  local args = { 'log', '-12', '--no-merges', '--format=%s', '--' }
   for _, file in ipairs(ctx.files) do
-    if not file.omit and file.category ~= 'lock' and file.status ~= 'A' then
-      args[#args + 1] = file.from or file.path
-      if #args == 18 then
+    if not file.omit and file.category ~= 'lock' then
+      local path = file.from or file.path
+      local target = file.status == 'A' and vim.fs.dirname(path) or path
+      if target ~= '.' then
+        args[#args + 1] = ':(top,literal)' .. target
+      end
+      if #args == 17 then
         break
       end
     end
   end
-  if history and #args > 6 then
+  if history and #args > 5 then
     jobs.related = args
   end
   -- Metadata is optional and independent of blob reads. Bound slow history
@@ -112,36 +115,31 @@ function M.metadata(await, ctx, history)
     return
   end
   local email = vim.trim(results.email or '')
-  if results.related then
-    for subject in results.related:gmatch '[^\n]+' do
-      local scope = subject:match '^%a+%(([%w_.%-]+)%)!?: '
-      if scope and #scope <= 30 and not seen[scope] then
-        scopes[#scopes + 1], seen[scope] = scope, true
-        if #scopes == 3 then
-          break
-        end
-      end
-    end
+  for subject in (results.related or ''):gmatch '[^\n]+' do
+    related[#related + 1] = subject
   end
   for author, subject in (results.recent or ''):gmatch '([^\t\n]+)\t([^\n]+)' do
-    local bucket = author == email and personal or repo
-    if subject:match '^%a+[%(!:]' then
-      ctx.history[subject:lower()] = true
-      bucket.count = bucket.count + 1
-      if subject:match '^%a+%(' then
-        bucket.scoped = bucket.scoped + 1
+    repo[#repo + 1] = subject
+    if author == email then
+      personal[#personal + 1] = subject
+    end
+  end
+  local examples, seen = {}, {}
+  local function take(subjects, count)
+    for _, subject in ipairs(subjects) do
+      local key = subject:lower()
+      ctx.history[key] = true
+      if count > 0 and not seen[key] and #subject <= 180 then
+        seen[key] = true
+        examples[#examples + 1] = '- ' .. subject
+        count = count - 1
       end
     end
   end
-  -- A previous subject is an attractive but often completely unrelated answer.
-  -- Only carry the scopes and style into the generation prompt.
-  local style = personal.count >= 3 and personal or repo
-  if #scopes > 0 then
-    ctx.style = 'Previously used scopes for these paths (only if relevant): ' .. table.concat(scopes, ', ')
-  elseif style.count >= 3 then
-    ctx.style = style.scoped * 2 >= style.count and 'Usually scoped.' or 'Usually unscoped.'
-  end
-  log().debug(('History: scopes=%d personal=%d repository=%d'):format(#scopes, personal.count, repo.count))
+  take(related, 3)
+  take(personal, 2)
+  take(repo, 5 - #examples)
+  ctx.style = table.concat(examples, '\n')
 end
 
 function M.blobs(git, files, options)

@@ -126,27 +126,43 @@ function M.run(request, finish)
     return result.stdout
   end
   coroutine.wrap(function()
-    if not context.collect(ctx, run, await, request.status) then
-      local excluded = ctx.excluded and ctx.excluded > 0 and git.snapshot(run) == ctx.snapshot
+    local cache = request.cache or {}
+    local evidence = context.collect(ctx, run, await, request.status, cache.evidence)
+    if not evidence then
+      local excluded = not request.previous and ctx.excluded and ctx.excluded > 0 and git.snapshot(run) == ctx.snapshot
       finish(excluded and 'chore: update excluded files' or nil)
       return
     end
     logger.debug(('Staged analysis: %.1fms'):format((vim.uv.hrtime() - began) / 1e6))
+    if evidence ~= cache.evidence then
+      cache.feedback = nil
+      if evidence.excluded == 0 then
+        local summarized, err = pcall(summarize, evidence, await, request)
+        if not summarized then
+          report('Session summary', err)
+        end
+      end
+      cache.evidence = evidence
+    end
+    -- Keep per-attempt state out of the reusable staged evidence.
+    ctx = vim.tbl_extend('force', {}, evidence)
+    if request.feedback and request.feedback ~= '' then
+      cache.feedback = cache.feedback and (cache.feedback .. '\n' .. request.feedback) or request.feedback
+      cache.feedback = vim.fn.strcharpart(cache.feedback, math.max(0, vim.fn.strchars(cache.feedback) - 1500))
+    end
+    ctx.previous, ctx.feedback = request.previous, cache.feedback
     if request.on_context then
       request.on_context(ctx)
-    end
-    local summarized, err = true, nil
-    if ctx.excluded == 0 then
-      summarized, err = pcall(summarize, ctx, await, request)
-    end
-    if not summarized then
-      report('Session summary', err)
     end
     local ok, message = pcall(generate, ctx, await, request)
     if not ok then
       report('Generation', message)
     end
     if not ok or not message then
+      if request.previous then
+        finish(nil)
+        return
+      end
       logger.warn 'Using local Conventional Commit fallback'
       ctx.fallback = true
       message = context.fallback(ctx)
