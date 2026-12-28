@@ -12,6 +12,15 @@ M.values = {
     recent_commits = true,
     staged_changes = true,
   },
+  attribution = {
+    enabled = true,
+    lookback_hours = 24,
+    min_contribution = 0.30,
+    min_lines = 10,
+    multiple_models = true,
+    llama_cpp_presets = vim.fn.expand '~/.config/llama-cpp/models.ini',
+    identities = {}, -- [model_id, family or provider] = { name = 'Display name', email = '...' }
+  },
   max_tokens = 2048,
   instructions = '',
   max_blob_bytes = 512 * 1024,

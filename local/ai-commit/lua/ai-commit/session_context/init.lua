@@ -116,15 +116,23 @@ end
 
 function M.collect(ctx, await)
   local candidates = {}
+  local tracker = require('ai-commit.attribution').new(ctx)
   for _, name in ipairs { 'pi', 'claude', 'opencode' } do
     if config.values.context[name] and ctx.cwd == vim.fn.getcwd() then
+      local source = require('ai-commit.session_context.' .. name)
+      if tracker and source.collect_edits then
+        pcall(source.collect_edits, tracker, await, ctx.cwd)
+      end
       local session = await(name, 1800, function(done)
-        require('ai-commit.session_context.' .. name).get_recent(done)
+        source.get_recent(done, nil, tracker)
       end)
       if session then
         vim.list_extend(candidates, name == 'pi' and session or { session })
       end
     end
+  end
+  if tracker then
+    ctx.authors = tracker.authors()
   end
   return M.rank(ctx, candidates)
 end

@@ -309,4 +309,53 @@ function M.get_recent(callback, status_callback)
   }):start()
 end
 
+-- Separate from transcript lookup: tool inputs never enter a prompt, and the
+-- author may have worked in a different session from the latest conversation.
+function M.collect_edits(tracker, await, cwd)
+  local db = config.values.opencode_context.db_path
+  if not vim.uv.fs_stat(db) then
+    return
+  end
+  local sql = ([=[
+    select json_extract(m.data,'$.modelID') model, json_extract(m.data,'$.providerID') provider,
+           json_extract(p.data,'$.tool') tool, json_extract(p.data,'$.state.input') args
+    from session s join message m on m.session_id=s.id join part p on p.message_id=m.id
+    where s.directory=%s and s.time_updated >= %d and p.time_created >= %d
+      and json_extract(m.data,'$.role')='assistant' and json_extract(p.data,'$.state.status')='completed'
+      and json_extract(p.data,'$.tool') in ('edit','write','apply_patch')
+    order by p.time_created desc limit 500
+  ]=]):format(sql_quote(cwd), tracker.since, tracker.since)
+  local result = await('OpenCode edits', 1800, function(done)
+    vim.system({ 'sqlite3', '-readonly', '-json', db, sql }, { timeout = 1500 }, done)
+  end)
+  if not result or result.code ~= 0 or result.stdout == '' then
+    return
+  end
+  for _, row in ipairs(vim.json.decode(result.stdout)) do
+    local input = type(row.args) == 'string' and vim.json.decode(row.args) or row.args
+    if type(input) == 'table' then
+      if row.tool == 'write' then
+        tracker.record(cwd, row.provider, row.model, input.filePath, input.content)
+      elseif row.tool == 'edit' then
+        tracker.edit(cwd, row.provider, row.model, input.filePath, input.oldString, input.newString)
+      elseif type(input.patchText) == 'string' then
+        local path, block = nil, {}
+        for line in (input.patchText .. '\n*** End Patch'):gmatch '[^\n]+' do
+          if line:sub(1, 1) == '+' then
+            table.insert(block, line:sub(2))
+          else
+            if #block > 0 then
+              tracker.record(cwd, row.provider, row.model, path, table.concat(block, '\n'))
+              block = {}
+            end
+            if line:match '^%*%*%* ' then
+              path = line:match '^%*%*%* %a+ File: (.+)' or line:match '^%*%*%* Move to: (.+)'
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 return M

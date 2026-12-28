@@ -2,6 +2,7 @@ local config = require 'ai-commit.config'
 local context = require 'ai-commit.context'
 local git = require 'ai-commit.context.git'
 local sessions = require 'ai-commit.session_context'
+local attribution = require 'ai-commit.attribution'
 local providers = require 'ai-commit.providers'
 local prompts = require 'ai-commit.prompts'
 local checks = require 'ai-commit.heuristics'
@@ -38,7 +39,7 @@ local function generate(ctx, await, request)
     if not response or #response > 4096 then
       break
     end
-    local normalized = checks.normalize(response)
+    local normalized = attribution.finish(checks.normalize(response))
     local validation = checks.validate(normalized, ctx)
     log().debug(('Validation: iteration=%d valid=%s failures=%d warnings=%d'):format(iteration, validation.valid, #validation.failures, #validation.warnings))
     if validation.valid then
@@ -150,7 +151,8 @@ function M.run(request, finish)
       cache.feedback = cache.feedback and (cache.feedback .. '\n' .. request.feedback) or request.feedback
       cache.feedback = vim.fn.strcharpart(cache.feedback, math.max(0, vim.fn.strchars(cache.feedback) - 1500))
     end
-    ctx.previous, ctx.feedback = request.previous, cache.feedback
+    ctx.previous = request.previous and attribution.finish(request.previous)
+    ctx.feedback = cache.feedback
     if request.on_context then
       request.on_context(ctx)
     end
@@ -173,7 +175,9 @@ function M.run(request, finish)
       return
     end
     logger.info(('Generation complete: %.1fms requests=%d'):format((vim.uv.hrtime() - began) / 1e6, request.calls or 0))
-    finish(message)
+    local final = attribution.finish(message, request.previous, ctx.authors, cache.auto_authors)
+    cache.auto_authors = ctx.authors
+    finish(final)
   end)()
 end
 

@@ -157,6 +157,30 @@ commit titles for style (context.recent_commits). Git comments and verbose
 patches are not part of the draft. Instructions persist for the same staged
 snapshot in this buffer.
 
+AI Commit adds Co-authored-by trailers locally, not through the message
+model. Successful Pi, Claude Code and OpenCode edits from the last 24 hours
+must match at least 10 meaningful staged additions and 30% of the total.
+Only matching blocks count; deletions, shell edits and ambiguous matches do
+not earn credit. Disabled session sources and ignored files are respected.
+The session's model ID determines the name, not the gateway serving it.
+For llama.cpp aliases, llama_cpp_presets defaults to
+~/.config/llama-cpp/models.ini. The current preset's hf-repo or model field
+is read locally; set the option to false to use session IDs alone. A preset
+reassigned since the edit can point to a different model. GGUF quantization
+and shard suffixes are discarded, e.g. qwen38-27b becomes Qwen 3.8 27B.
+
+OpenAI, Anthropic, Mistral and Qwen use coding tool addresses. Other known
+families use inferred noreply addresses at vendor domains, not necessarily
+verified GitHub accounts. Unknown identities are skipped. In the ai-commit
+plugin opts, override an exact model ID, family or provider: >
+    attribution = {
+      enabled = true, lookback_hours = 24, min_lines = 10,
+      min_contribution = 0.30, multiple_models = true,
+      identities = { myprovider = { email = 'bot@example.org' } },
+    }
+<
+The optional name field overrides the display name derived from the model ID.
+
 Preferences: stdpath('data')/ai-provider/preferences.json. On first load the
 legacy ai-provider-preferences.json is imported and left intact. No additional
 fallbacks are inferred. If another instance edits preferences, restart before

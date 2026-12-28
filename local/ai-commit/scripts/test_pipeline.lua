@@ -80,6 +80,138 @@ local function test()
   git('config', 'user.name', 'Test')
   git('config', 'user.email', 'test@example.invalid')
   assert(generate() == nil)
+  local attribution = require 'ai-commit.attribution'
+  local gpt = 'Astra 3.5 <noreply@openai.com>'
+  local claude = 'Claude Sonnet 4.5 <noreply@anthropic.com>'
+  assert(attribution.identity('openai-codex', 'astra-3.5') == gpt)
+  assert(attribution.identity('gateway', 'anthropic/claude-sonnet-4-5-20250929') == claude)
+  assert(not attribution.identity('unknown', 'mystery-model'))
+  local prior = 'feat: add example\n\nCo-authored-by: Alex <alex@example.org>\nCo-authored-by: ' .. gpt
+  assert(attribution.finish('feat: add example\n\nCo-authored-by: Hallucinated <fake@example.org>', prior, { gpt }) == prior)
+  assert(attribution.finish('feat: add example', prior, {}, { gpt }) == 'feat: add example\n\nCo-authored-by: Alex <alex@example.org>')
+  config.values.attribution.identities.mystery = { email = 'bot@example.org' }
+  assert(attribution.identity('gateway', 'mystery-7.5') == 'Mystery 7.5 <bot@example.org>')
+  config.values.attribution.identities.mystery = nil
+  local lines = {}
+  for i = 1, 30 do
+    lines[i] = 'local variable' .. i .. ' = ' .. i
+  end
+  local function block(a, b)
+    return table.concat(lines, '\n', a, b)
+  end
+  save('example.lua', lines)
+  git('add', 'example.lua')
+  save('example.lua', { 'unstaged' })
+  local opts = config.values
+  local dir = repo .. '/.git/sessions'
+  local project = dir .. '/' .. repo:gsub('[/.]', '-')
+  vim.fn.mkdir(project, 'p')
+  opts.pi_context.sessions_dir, opts.claude_context.projects_dir = dir, dir
+  opts.context.pi, opts.context.claude = true, true
+  local now = os.date '!%Y-%m-%dT%H:%M:%SZ'
+  local pi = { vim.json.encode { type = 'session', version = 3, cwd = repo, id = 'test' } }
+  local function call(model, content, failed, time, provider)
+    local id = tostring(#pi)
+    table.insert(
+      pi,
+      vim.json.encode {
+        type = 'message',
+        timestamp = time or now,
+        id = id,
+        parentId = tostring(#pi - 1),
+        message = {
+          role = 'assistant',
+          provider = provider or 'openai-codex',
+          model = model,
+          content = { { type = 'toolCall', id = id, name = 'write', arguments = { path = 'example.lua', content = content } } },
+        },
+      }
+    )
+    table.insert(
+      pi,
+      vim.json.encode { type = 'message', id = tostring(#pi), parentId = id, message = { role = 'toolResult', toolCallId = id, isError = failed } }
+    )
+  end
+  call('astra-3.5', block(1, 10), false)
+  call('gpt-6.3-astra', block(1, 30), true)
+  call('gpt-6.2-sol', block(1, 30), false, '2000-01-01T00:00:00Z')
+  call('gpt-6.4', block(21, 29), false)
+  save(dir .. '/pi.jsonl', pi)
+  save(project .. '/claude.jsonl', {
+    vim.json.encode {
+      type = 'assistant',
+      timestamp = now,
+      message = {
+        role = 'assistant',
+        model = 'claude-sonnet-4-5-20250929',
+        content = {
+          {
+            type = 'tool_use',
+            id = 'edit',
+            name = 'Edit',
+            input = { file_path = repo .. '/example.lua', old_string = block(1, 10), new_string = block(1, 20) },
+          },
+        },
+      },
+    },
+    vim.json.encode {
+      type = 'user',
+      timestamp = now,
+      message = { role = 'user', content = { { type = 'tool_result', tool_use_id = 'edit', is_error = false } } },
+    },
+  })
+  local example = generate(function(_, req)
+    req.callback 'feat: add example variables\n\nCo-authored-by: Fake <fake@example.org>'
+  end)
+  assert(example == 'feat: add example variables\n\nCo-authored-by: ' .. gpt .. '\nCo-authored-by: ' .. claude, tostring(example))
+  opts.attribution.min_contribution = 0.4
+  assert(not generate(function()
+    error 'offline'
+  end):find('Co-authored-by', 1, true))
+  opts.attribution.min_contribution = 0.30
+  assert(generate(function()
+    error 'offline'
+  end):find(gpt, 1, true))
+  opts.attribution.llama_cpp_presets = dir .. '/models.ini'
+  save(opts.attribution.llama_cpp_presets, { '[local-preset]', 'hf-repo = unsloth/Qwen3.8-27B-GGUF:Q4_K_M' })
+  -- Replace the nine-line contribution with a qualifying local model.
+  table.remove(pi)
+  table.remove(pi)
+  call('local-preset', block(21, 30), false, now, 'llama-cpp')
+  save(dir .. '/pi.jsonl', pi)
+  local local_message = generate(function(_, req)
+    req.callback 'feat: add example variables'
+  end)
+  assert(local_message:find('Co-authored-by: Qwen 3.8 27B <qwen-coder@alibabacloud.com>', 1, true), local_message)
+  opts.context.pi, opts.context.claude = false, false
+  if vim.fn.executable 'sqlite3' == 1 then
+    local db = dir .. '/opencode.db'
+    local patch = '*** Begin Patch\n*** Update File: example.lua\n@@\n+' .. block(1, 12):gsub('\n', '\n+') .. '\n*** End Patch'
+    local part = vim.json.encode { tool = 'apply_patch', state = { status = 'completed', input = { patchText = patch } } }
+    local sql = ([=[
+      create table session(id, directory, time_updated);
+      create table message(id, session_id, data);
+      create table part(message_id, time_created, data);
+      insert into session values(1, '%s', %d);
+      insert into message values(1, 1, '{"role":"assistant","modelID":"deepseek-flash","providerID":"deepseek"}');
+      insert into part values(1, %d, '%s');
+    ]=]):format(repo, os.time() * 1000, os.time() * 1000, part)
+    assert(vim.system({ 'sqlite3', db, sql }):wait().code == 0)
+    opts.opencode_context.db_path = db
+    local tracker = attribution.new { root = repo, files = { { path = 'example.lua', hunks = { { full = '+' .. block(1, 30):gsub('\n', '\n+') } } } } }
+    require('ai-commit.session_context.opencode').collect_edits(tracker, function(_, _, start)
+      local result
+      start(function(value)
+        result = value
+      end)
+      assert(vim.wait(3000, function()
+        return result ~= nil
+      end))
+      return result
+    end, repo)
+    assert(tracker.authors()[1] == 'DeepSeek Flash <noreply@deepseek.com>')
+  end
+  git('rm', '-f', 'example.lua')
   save('session.lua', { 'local function validate(session)', '  -- one', '  -- two', '  -- three', '  -- four', '  return true', 'end' })
   save('old.txt', { 'rename' })
   save('removed.txt', { 'deleted' })

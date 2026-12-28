@@ -229,7 +229,7 @@ end
 ---@param lines string[]
 ---@param opts table|nil
 ---@return table|nil
-function M.parse(lines, opts)
+function M.parse(lines, opts, tracker)
   opts = opts or {}
   local header = nil
   local by_id = {}
@@ -263,12 +263,25 @@ function M.parse(lines, opts)
     if msg and msg.role == 'assistant' and type(msg.content) == 'table' then
       for _, part in ipairs(msg.content) do
         if part.type == 'toolCall' and (part.name == 'write' or part.name == 'edit') and part.id and type(part.arguments) == 'table' then
-          pending[part.id] = part.arguments.path
+          pending[part.id] = { args = part.arguments, model = msg.model, provider = msg.provider, tool = part.name, time = entry.timestamp }
         end
       end
-    elseif msg and msg.role == 'toolResult' and not msg.isError then
-      local name = pending[msg.toolCallId]
+    elseif msg and msg.role == 'toolResult' then
+      local call = pending[msg.toolCallId]
+      if call then
+        pending[msg.toolCallId] = nil
+      end
+      local name = call and not msg.isError and call.args.path
       if type(name) == 'string' then
+        if tracker and type(call.time) == 'string' and call.time >= tracker.iso then
+          if call.tool == 'write' then
+            tracker.record(header.cwd, call.provider, call.model, name, call.args.content)
+          else
+            for _, edit in ipairs(call.args.edits or { call.args }) do
+              tracker.edit(header.cwd, call.provider, call.model, name, edit.oldText, edit.newText)
+            end
+          end
+        end
         local absolute = name:sub(1, 1) == '/' and name or vim.fs.joinpath(header.cwd, name)
         edited[vim.fs.normalize(absolute)] = true
       end

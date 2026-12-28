@@ -47,14 +47,32 @@ end
 
 ---@param lines string[]
 ---@return table[]
-local function parse_entries(lines)
-  local entries = {}
+local function parse_entries(lines, tracker, cwd)
+  local entries, pending = {}, {}
   for _, line in ipairs(lines) do
     if line ~= '' then
       local ok, decoded = pcall(vim.json.decode, line)
       if ok and type(decoded) == 'table' and not decoded.isSidechain and not decoded.isMeta then
         local message = decoded.message
         if message and (decoded.type == 'user' or decoded.type == 'assistant') and type(message.role) == 'string' then
+          if tracker and type(message.content) == 'table' and type(decoded.timestamp) == 'string' and decoded.timestamp >= tracker.iso then
+            for _, part in ipairs(message.content) do
+              if decoded.type == 'assistant' and part.type == 'tool_use' and (part.name == 'Edit' or part.name == 'Write') and part.id then
+                pending[part.id] = { model = message.model, input = part.input, tool = part.name }
+              elseif decoded.type == 'user' and part.type == 'tool_result' and part.tool_use_id then
+                local call = pending[part.tool_use_id]
+                pending[part.tool_use_id] = nil
+                if call and not part.is_error and type(call.input) == 'table' then
+                  local input = call.input
+                  if call.tool == 'Write' then
+                    tracker.record(cwd, 'anthropic', call.model, input.file_path, input.content)
+                  else
+                    tracker.edit(cwd, 'anthropic', call.model, input.file_path, input.old_string, input.new_string)
+                  end
+                end
+              end
+            end
+          end
           table.insert(entries, {
             id = #entries + 1,
             role = message.role,
@@ -145,13 +163,12 @@ end
 ---@param dir string
 ---@param recent_ms integer
 ---@return string|nil, integer|nil
-local function find_recent_session_file(dir, recent_ms)
+local function recent_files(dir, cutoff)
   local handle = vim.uv.fs_scandir(dir)
   if not handle then
     return nil
   end
-  local cutoff = os.time() - math.floor((recent_ms or 0) / 1000)
-  local best_path, best_mtime = nil, nil
+  local files = {}
   while true do
     local name, entry_type = vim.uv.fs_scandir_next(handle)
     if not name then
@@ -161,19 +178,19 @@ local function find_recent_session_file(dir, recent_ms)
       local path = dir .. '/' .. name
       local stat = vim.uv.fs_stat(path)
       if stat and stat.mtime and stat.mtime.sec >= cutoff then
-        if not best_mtime or stat.mtime.sec > best_mtime then
-          best_mtime = stat.mtime.sec
-          best_path = path
-        end
+        table.insert(files, { path = path, time = stat.mtime.sec })
       end
     end
   end
-  return best_path, best_mtime and best_mtime * 1000 or nil
+  table.sort(files, function(a, b)
+    return a.time > b.time
+  end)
+  return files
 end
 
 ---@param callback function(table|nil)
 ---@param status_callback function(string)|nil
-function M.get_recent(callback, status_callback)
+function M.get_recent(callback, status_callback, tracker)
   local logger = log()
   if config.values.context and config.values.context.claude == false then
     logger.debug 'Claude Code context disabled'
@@ -203,21 +220,24 @@ function M.get_recent(callback, status_callback)
   end
 
   logger.debug('Looking for recent Claude Code session (cwd=' .. cwd .. ' dir=' .. session_dir .. ')')
-  local session_file, updated_at = find_recent_session_file(session_dir, opts.recent_ms or 60 * 60 * 1000)
-  if not session_file then
-    logger.debug('No recent Claude Code session found in ' .. session_dir)
-    callback(nil)
-    return
+  local cutoff = os.time() - math.floor(opts.recent_ms / 1000)
+  local files = recent_files(session_dir, tracker and math.min(cutoff, tracker.since / 1000) or cutoff) or {}
+  local entries, session_file, updated_at
+  for i, file in ipairs(files) do
+    if i > (tracker and 16 or 1) then
+      break
+    end
+    local ok, lines = pcall(vim.fn.readfile, file.path)
+    if ok then
+      local parsed = parse_entries(lines, tracker, cwd)
+      if i == 1 and file.time >= cutoff then
+        entries, session_file, updated_at = parsed, file.path, file.time * 1000
+      end
+    end
   end
-
-  local ok, lines = pcall(vim.fn.readfile, session_file)
-  if not ok or type(lines) ~= 'table' then
-    logger.debug('Failed to read Claude Code session file: ' .. session_file)
-    callback(nil)
-    return
+  if not entries then
+    return callback(nil)
   end
-
-  local entries = parse_entries(lines)
   local transcript = build_transcript(entries)
   if not transcript then
     logger.debug('Claude Code session had no transcript after filtering: ' .. session_file)

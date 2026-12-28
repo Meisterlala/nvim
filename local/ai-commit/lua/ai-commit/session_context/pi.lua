@@ -86,7 +86,7 @@ end
 ---@param opts table
 ---@param cutoff_ms integer
 ---@return table|nil
-local function load_candidate(candidate, cwd, opts, cutoff_ms)
+local function load_candidate(candidate, cwd, opts, cutoff_ms, tracker)
   if candidate.updated_at < cutoff_ms then
     return nil
   end
@@ -104,7 +104,7 @@ local function load_candidate(candidate, cwd, opts, cutoff_ms)
     return nil
   end
 
-  local parsed = parser.parse(lines, opts)
+  local parsed = parser.parse(lines, opts, tracker)
   if not parsed or normalize_path(parsed.cwd) ~= cwd then
     return nil
   end
@@ -123,7 +123,7 @@ end
 
 ---@param callback function(table|nil)
 ---@param status_callback function(string)|nil
-function M.get_recent(callback, status_callback)
+function M.get_recent(callback, status_callback, tracker)
   local logger = log()
   if config.values.context and config.values.context.pi == false then
     logger.debug 'Pi context disabled'
@@ -135,6 +135,7 @@ function M.get_recent(callback, status_callback)
   local cwd = normalize_path(vim.fn.getcwd())
   local recent_ms = opts.recent_ms or 60 * 60 * 1000
   local cutoff_ms = math.floor(os.time() * 1000) - recent_ms
+  local since = tracker and math.min(cutoff_ms, tracker.since) or cutoff_ms
   local seen, matches = {}, {}
 
   if status_callback then
@@ -146,8 +147,8 @@ function M.get_recent(callback, status_callback)
     local candidates = {}
     add_candidate(session_file, candidates, seen)
     if candidates[1] then
-      local session = load_candidate(candidates[1], cwd, opts, cutoff_ms)
-      if session then
+      local session = load_candidate(candidates[1], cwd, opts, since, tracker)
+      if session and session.updated_at >= cutoff_ms then
         logger.debug(string.format('Pi session context ready from environment (file=%s transcript_chars=%d)', session.session_file, #session.transcript))
         matches[#matches + 1] = session
       end
@@ -162,15 +163,19 @@ function M.get_recent(callback, status_callback)
   end)
 
   logger.debug(string.format('Looking for recent Pi session (cwd=%s root=%s candidates=%d)', cwd, root, #candidates))
+  local scanned = 0
   for _, candidate in ipairs(candidates) do
-    if candidate.updated_at < cutoff_ms then
+    if candidate.updated_at < since or scanned >= 16 then
       break
     end
-    local session = load_candidate(candidate, cwd, opts, cutoff_ms)
+    local session = load_candidate(candidate, cwd, opts, since, tracker)
     if session then
+      scanned = scanned + 1
+    end
+    if session and session.updated_at >= cutoff_ms and #matches < 3 then
       logger.debug(string.format('Pi session context ready (file=%s transcript_chars=%d)', session.session_file, #session.transcript))
       matches[#matches + 1] = session
-      if #matches >= 3 then
+      if not tracker and #matches >= 3 then
         break
       end
     end
